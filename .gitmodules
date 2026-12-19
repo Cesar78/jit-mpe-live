@@ -1,0 +1,3 @@
+[submodule "external/jit-mpe"]
+	path = external/jit-mpe
+	url = https://github.com/Frieve-A/jit-mpe.git
