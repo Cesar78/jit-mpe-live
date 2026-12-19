@@ -1,0 +1,601 @@
+#include "MainWindow.h"
+
+#include "SpectrogramWidget.h"
+#include "ViewWindow.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+constexpr double kSecondsShown = 6.0;
+constexpr int kMinMidi = 21;  // A0
+constexpr int kMaxMidi = 108; // C8
+
+QSlider* makeNoteSlider(int value, QWidget* parent)
+{
+    auto* slider = new QSlider(Qt::Horizontal, parent);
+    slider->setRange(kMinMidi, kMaxMidi);
+    slider->setValue(value);
+    slider->setPageStep(12);
+    slider->setMinimumWidth(110);
+    return slider;
+}
+
+QString firstExisting(const QStringList& candidates)
+{
+    for (const QString& c : candidates) {
+        if (QFileInfo::exists(c)) {
+            return QFileInfo(c).canonicalFilePath();
+        }
+    }
+    return QString();
+}
+
+} // namespace
+
+MainWindow::MainWindow(int device, const QString& netModel, const QString& pianoBank, QWidget* parent)
+    : QMainWindow(parent), engine_(device), netModel_(netModel), pianoBank_(pianoBank)
+{
+    const QString app = QCoreApplication::applicationDirPath();
+    if (pianoBank_.isEmpty()) {
+        // tools/make_piano_bank.py makes it
+        pianoBank_ = firstExisting({app + "/../models/piano.bank", "models/piano.bank"});
+    }
+    modelDir_ = netModel_.isEmpty()
+                    ? QFileInfo(firstExisting({app + "/../models/S-s1.hsnet", "models/S-s1.hsnet"}))
+                          .absolutePath()
+                    : QFileInfo(netModel_).absolutePath();
+    engine_.setListener([this](const JitNotes& notes) {
+        if (pianoOn_) {
+            if (notes.onsetMode) {
+                piano_.strike(notes.on, notes.starts, notes.startProbability);
+            } else {
+                piano_.play(notes.on, notes.probability);
+            }
+        }
+    });
+
+    auto* central = new QWidget(this);
+    auto* layout = new QVBoxLayout(central);
+    auto* controls = new QHBoxLayout; // what is shown
+    auto* analysis = new QHBoxLayout; // the network
+
+    playButton_ = new QPushButton("Play", central);
+    playButton_->setMinimumWidth(90);
+    recordButton_ = new QPushButton("Record", central);
+    recordButton_->setCheckable(true);
+    recordButton_->setMinimumWidth(90);
+    recordButton_->setToolTip("Writes the input to input.wav and the piano's output (silence while it is off) to\n"
+                              "rendered.wav in the working directory, until pressed again. Each recording overwrites\n"
+                              "both files. Needs the input running (Play).");
+    lowSlider_ = makeNoteSlider(kMinMidi, central);
+    highSlider_ = makeNoteSlider(kMaxMidi, central);
+    lowSlider_->setToolTip("Lowest note shown (the front end and the network always cover MIDI 21-108)");
+    highSlider_->setToolTip("Highest note shown");
+    lowLabel_ = new QLabel(central);
+    highLabel_ = new QLabel(central);
+    lowLabel_->setMinimumWidth(32);
+    highLabel_->setMinimumWidth(32);
+    window_ = new QComboBox(central);
+    window_->setToolTip("Front-end window shown. JIT-MPE computes four (two lengths, Hann or asymmetric);\n"
+                        "model S reads the two asymmetric ones.");
+    viewBox_ = new QCheckBox("Second view", central);
+    viewBox_->setToolTip("A second window with another front-end window, by default the 85 ms asymmetric one\n"
+                         "(faster, less frequency resolution).");
+
+    controls->addWidget(playButton_);
+    controls->addWidget(recordButton_);
+    controls->addSpacing(12);
+    controls->addWidget(new QLabel("Lowest", central));
+    controls->addWidget(lowSlider_);
+    controls->addWidget(lowLabel_);
+    controls->addWidget(new QLabel("Highest", central));
+    controls->addWidget(highSlider_);
+    controls->addWidget(highLabel_);
+    controls->addSpacing(12);
+    controls->addWidget(new QLabel("Window", central));
+    controls->addWidget(window_);
+    controls->addSpacing(12);
+    controls->addWidget(viewBox_);
+    controls->addStretch(1);
+
+    netBox_ = new QCheckBox("Network", central);
+    netBox_->setToolTip("Polyphonic note detection with JIT-MPE's released model S (Kobayashi 2026, stage 2,\n"
+                        "trained by its authors on mixed ensembles), on JIT-MPE's own front end. Detected notes\n"
+                        "are drawn orange on the piano.");
+    seed_ = new QComboBox(central);
+    for (int s : {1, 3, 5}) {
+        seed_->addItem(QString("seed %1").arg(s), s);
+    }
+    seed_->setToolTip("Released weights: JIT-MPE trained model S with seeds 1, 3 and 5 (the paper reports their mean)");
+    if (!netModel_.isEmpty()) {
+        seed_->addItem(QFileInfo(netModel_).fileName(), 0);
+        seed_->setCurrentIndex(seed_->count() - 1);
+    }
+    detect_ = new QComboBox(central);
+    detect_->addItem("Onsets");
+    detect_->addItem("Presence");
+    detect_->setToolTip("How notes are found.\n"
+                        "Onsets: a note is struck at a peak of an onset head (JIT-MPE's stage-2 onset heads, which the\n"
+                        "paper uses only for training), sounds for at least 100 ms and then while the 70 ms presence\n"
+                        "head keeps it on. On rendered piano: 93% of the starts found are real, 86% of the notes are\n"
+                        "found (the 90 ms onset head, d = 4; 8 rendered MAESTRO pieces).\n"
+                        "Presence: a note sounds while a presence head says it is on; its starts are the rising edges\n"
+                        "(83% / 74% on the same test: held notes struck again are missed, wobbles add false starts).\n"
+                        "Needs a model exported with its onset heads (tools/export_released.py).");
+    netHead_ = new QComboBox(central);
+    netHead_->setToolTip("Output head: how far its output trails the moment it describes.\n"
+                         "Presence head d describes the frame d x 20 ms back; labels refer to frame ends + 10 ms, so\n"
+                         "20 d - 10 ms. JIT-MPE's head selection: deadline 0 ms -> -10 ms head, 20 -> 10 ms, 40-60 ->\n"
+                         "30 ms, 80-140 -> 70 ms, 160-200 -> 150 ms.\n"
+                         "Onset head d (d = 1, 2, 4): a start is known one frame after its peak, so 20 (d + 1) - 10 ms:\n"
+                         "30, 50, 90 ms; measured median from note-on to decision 59, 63, 80 ms, onset F1 76, 84, 89.5.\n"
+                         "Shorter: earlier, less accurate.");
+    calibrated_ = new QCheckBox("Calibrated", central);
+    calibrated_->setChecked(true);
+    calibrated_->setToolTip("JIT-MPE's released decision biases: a note is on when logit + bias >= 0, with one bias per\n"
+                            "head and register (MIDI 21-47, 48-71, 72-91, 92-108), tuned by its authors. Off: one\n"
+                            "probability threshold for every note (the slider).");
+    netThreshold_ = new QSlider(Qt::Horizontal, central);
+    netThreshold_->setRange(6, 19); // 0.30 ... 0.95
+    netThreshold_->setValue(10);
+    netThreshold_->setMinimumWidth(80);
+    netThreshold_->setToolTip("Probability at which a note turns on (when not calibrated). Higher: fewer false notes,\n"
+                              "more missed ones.");
+    netThreshold_->setToolTip("Presence: probability at which a note turns on (when not calibrated).\n"
+                              "Onsets: the onset threshold, the smallest peak that counts as a start (0.50, chosen on\n"
+                              "training pieces; also the best on the validation pieces). Higher: fewer false notes,\n"
+                              "more missed ones.");
+    netThresholdLabel_ = new QLabel("0.50", central);
+    netThresholdLabel_->setMinimumWidth(72);
+    netOff_ = new QSlider(Qt::Horizontal, central);
+    netOff_->setRange(1, 19); // 0.05 ... 0.95
+    netOff_->setValue(8);
+    netOff_->setMinimumWidth(60);
+    netOff_->setToolTip("Off threshold (hysteresis, not part of JIT-MPE): a note that is on stays on until its\n"
+                        "probability falls below this value (or its on threshold, if lower). Stops a held note\n"
+                        "from being re-struck when its probability wobbles around the threshold. 0.95: none.");
+    netOffLabel_ = new QLabel("off 0.40", central);
+    netOffLabel_->setMinimumWidth(52);
+    pianoBox_ = new QCheckBox("Play piano", central);
+    pianoBox_->setToolTip("Sounds the network's notes on a sampled piano (Salamander Grand Piano) on the default\n"
+                          "output: a note starts when the network turns it on, with velocity 127 x its probability,\n"
+                          "and stops when it turns off. Use headphones: if the input hears the piano, the notes\n"
+                          "feed back.");
+
+    analysis->addWidget(netBox_);
+    analysis->addWidget(seed_);
+    analysis->addWidget(detect_);
+    analysis->addWidget(new QLabel("Head", central));
+    analysis->addWidget(netHead_);
+    analysis->addSpacing(12);
+    analysis->addWidget(calibrated_);
+    analysis->addWidget(netThreshold_);
+    analysis->addWidget(netThresholdLabel_);
+    analysis->addWidget(netOff_);
+    analysis->addWidget(netOffLabel_);
+    analysis->addSpacing(12);
+    analysis->addWidget(pianoBox_);
+    analysis->addStretch(1);
+
+    status_ = new QLabel("Stopped", central);
+    status_->setWordWrap(true);
+    netStatus_ = new QLabel(central);
+    netStatus_->setWordWrap(true);
+    netStatus_->hide();
+    spectrogram_ = new SpectrogramWidget(central);
+    spectrogram_->setChannel(3);
+    setWindowChoices(window_, 3);
+    spectrogram_->setChannelNames(windowNames());
+    setWindowTitle("JIT-MPE spectrogram");
+    layout->addLayout(controls);
+    layout->addLayout(analysis);
+    layout->addWidget(status_);
+    layout->addWidget(netStatus_);
+    layout->addWidget(spectrogram_, 1);
+    setCentralWidget(central);
+    resize(1200, 760);
+    rangeChanged(nullptr);
+    fillHeads();
+    applyDecision();
+
+    timer_ = new QTimer(this);
+    timer_->setInterval(30);
+    connect(timer_, &QTimer::timeout, this, &MainWindow::refresh);
+    connect(playButton_, &QPushButton::clicked, this, &MainWindow::togglePlay);
+    connect(recordButton_, &QPushButton::toggled, this, &MainWindow::setRecording);
+    connect(lowSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(lowSlider_); });
+    connect(highSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(highSlider_); });
+    connect(window_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) { spectrogram_->setChannel(window_->itemData(index).toInt()); });
+    connect(viewBox_, &QCheckBox::toggled, this, &MainWindow::setSecondView);
+    connect(netBox_, &QCheckBox::toggled, this, &MainWindow::setNet);
+    connect(seed_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        if (netBox_->isChecked() && !loadModel()) {
+            netBox_->setChecked(false);
+        }
+    });
+    connect(netHead_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (index < 0) {
+            return;
+        }
+        if (onsetMode()) {
+            onsetHead_ = index;
+            engine_.setOnsetHead(index);
+        } else {
+            presenceHead_ = index;
+            engine_.setHead(index);
+        }
+    });
+    connect(detect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { setDetect(); });
+    connect(calibrated_, &QCheckBox::toggled, this, &MainWindow::applyDecision);
+    connect(netThreshold_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
+    connect(netOff_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
+    connect(pianoBox_, &QCheckBox::toggled, this, &MainWindow::setPiano);
+}
+
+MainWindow::~MainWindow()
+{
+    pianoOn_ = false;
+    engine_.stopRecording();
+    piano_.stopRecording();
+    engine_.stop();
+    piano_.stop();
+}
+
+void MainWindow::rangeChanged(QSlider* moved)
+{
+    if (lowSlider_->value() >= highSlider_->value()) {
+        if (moved == lowSlider_) {
+            highSlider_->setValue(lowSlider_->value() + 1);
+        } else {
+            lowSlider_->setValue(highSlider_->value() - 1);
+        }
+    }
+    lowLabel_->setText(SpectrogramWidget::noteName(lowSlider_->value()));
+    highLabel_->setText(SpectrogramWidget::noteName(highSlider_->value()));
+    configureViews();
+}
+
+void MainWindow::configureViews()
+{
+    spectrogram_->configure(lowSlider_->value(), highSlider_->value(), kSecondsShown);
+    if (viewWindow_) {
+        viewWindow_->spectrogram()->configure(lowSlider_->value(), highSlider_->value(), kSecondsShown);
+    }
+}
+
+void MainWindow::setSecondView(bool enabled)
+{
+    if (enabled && !viewWindow_) {
+        viewWindow_ = new ViewWindow(2, this);
+        connect(viewWindow_, &ViewWindow::closed, this, [this] { viewBox_->setChecked(false); });
+        viewWindow_->spectrogram()->configure(lowSlider_->value(), highSlider_->value(), kSecondsShown);
+    }
+    if (enabled) {
+        viewWindow_->show();
+        viewWindow_->raise();
+    } else if (viewWindow_) {
+        viewWindow_->hide();
+    }
+}
+
+QString MainWindow::modelPath() const
+{
+    const int seed = seed_->currentData().toInt();
+    return seed == 0 ? netModel_ : modelDir_ + QString("/S-s%1.hsnet").arg(seed);
+}
+
+bool MainWindow::loadModel()
+{
+    QString path = modelPath();
+    if (!QFileInfo::exists(path)) {
+        path = QFileDialog::getOpenFileName(this, "JIT-MPE model (tools/export_released.py)", modelDir_,
+                                            "Network models (*.hsnet)");
+        if (path.isEmpty()) {
+            return false;
+        }
+        modelDir_ = QFileInfo(path).absolutePath();
+    }
+    std::string error;
+    if (!engine_.setModel(path.toStdString(), error)) {
+        QMessageBox::warning(this, "Network", QString::fromStdString(error));
+        return false;
+    }
+    loadedModel_ = path;
+    engine_.setHead(presenceHead_);
+    engine_.setOnsetHead(onsetHead_);
+    calibrated_->setEnabled(engine_.hasCalibration());
+    detect_->setEnabled(engine_.hasOnsets());
+    setDetect();
+    return true;
+}
+
+bool MainWindow::onsetMode() const
+{
+    return detect_->currentIndex() == 0 && engine_.hasOnsets();
+}
+
+void MainWindow::fillHeads()
+{
+    const QSignalBlocker block(netHead_);
+    netHead_->clear();
+    if (onsetMode()) {
+        for (int d : engine_.onsetDelays()) {
+            netHead_->addItem(QString("%1 ms").arg(20 * (d + 1) - 10));
+        }
+        onsetHead_ = std::clamp(onsetHead_, 0, netHead_->count() - 1);
+        netHead_->setCurrentIndex(onsetHead_);
+        return;
+    }
+    std::vector<int> delays = engine_.delays();
+    if (delays.empty()) {
+        delays = {0, 1, 2, 4, 8};
+    }
+    for (int d : delays) {
+        netHead_->addItem(QString("%1 ms").arg(20 * d - 10));
+    }
+    presenceHead_ = std::clamp(presenceHead_, 0, netHead_->count() - 1);
+    netHead_->setCurrentIndex(presenceHead_);
+}
+
+void MainWindow::setDetect()
+{
+    piano_.allNotesOff();
+    engine_.setDetect(onsetMode() ? JitEngine::Detect::Onsets : JitEngine::Detect::Presence);
+    fillHeads();
+    applyDecision();
+    spectrogram_->clearStarts();
+    if (viewWindow_) {
+        viewWindow_->spectrogram()->clearStarts();
+    }
+}
+
+void MainWindow::setNet(bool enabled)
+{
+    piano_.allNotesOff();
+    if (enabled && !loadModel()) {
+        const QSignalBlocker block(netBox_);
+        netBox_->setChecked(false);
+        enabled = false;
+    }
+    engine_.setNetEnabled(enabled);
+    netStatus_->setVisible(enabled);
+    spectrogram_->setNetNotes({}, false);
+    spectrogram_->clearStarts();
+    if (viewWindow_) {
+        viewWindow_->spectrogram()->setNetNotes({}, false);
+        viewWindow_->spectrogram()->clearStarts();
+    }
+}
+
+void MainWindow::applyDecision()
+{
+    const bool onsets = onsetMode();
+    const bool calibrated = calibrated_->isChecked() && calibrated_->isEnabled();
+    netThreshold_->setEnabled(onsets || !calibrated);
+    const double threshold = 0.05 * netThreshold_->value();
+    netThresholdLabel_->setText(onsets       ? QString("onset %1").arg(threshold, 0, 'f', 2)
+                                : calibrated ? QString("calib.")
+                                             : QString::number(threshold, 'f', 2));
+    engine_.setOnsetThreshold(static_cast<float>(threshold));
+    netOffLabel_->setText(QString("off %1").arg(0.05 * netOff_->value(), 0, 'f', 2));
+    engine_.setCalibrated(calibrated_->isChecked());
+    engine_.setThreshold(static_cast<float>(threshold));
+    engine_.setOffThreshold(static_cast<float>(0.05 * netOff_->value()));
+}
+
+void MainWindow::setPiano(bool enabled)
+{
+    if (!enabled) {
+        pianoOn_ = false;
+        piano_.allNotesOff();
+        piano_.stop();
+        return;
+    }
+    std::string error;
+    if (!piano_.loaded()) {
+        if (!QFileInfo::exists(pianoBank_)) {
+            pianoBank_ = QFileDialog::getOpenFileName(this, "Piano samples (tools/make_piano_bank.py)", QString(),
+                                                      "Piano banks (*.bank)");
+        }
+        if (pianoBank_.isEmpty() || !piano_.load(pianoBank_.toStdString(), error)) {
+            if (!error.empty()) {
+                QMessageBox::warning(this, "Piano", QString::fromStdString(error));
+            }
+            const QSignalBlocker block(pianoBox_);
+            pianoBox_->setChecked(false);
+            return;
+        }
+    }
+    if (!piano_.start(error)) {
+        QMessageBox::warning(this, "Piano", QString::fromStdString(error));
+        const QSignalBlocker block(pianoBox_);
+        pianoBox_->setChecked(false);
+        return;
+    }
+    pianoOn_ = true;
+}
+
+void MainWindow::setRecording(bool enabled)
+{
+    if (!enabled) {
+        if (engine_.recording()) {
+            const double seconds = engine_.recordedSamples() / engine_.audio().sampleRate();
+            engine_.stopRecording();
+            piano_.padRecording(static_cast<int64_t>(seconds * piano_.outputRate()));
+            piano_.stopRecording();
+            status_->setText(QString("Recorded %1 s to %2/input.wav and rendered.wav")
+                                 .arg(seconds, 0, 'f', 1)
+                                 .arg(recordDir_));
+        }
+        recordButton_->setText("Record");
+        return;
+    }
+    std::string error;
+    recordDir_ = QDir::currentPath();
+    if (!engine_.running()) {
+        error = "Press Play first: the recording needs the input running.";
+    } else if (engine_.startRecording((recordDir_ + "/input.wav").toStdString(), error)) {
+        if (!piano_.startRecording((recordDir_ + "/rendered.wav").toStdString(), error)) {
+            engine_.stopRecording();
+        }
+    }
+    if (!error.empty()) {
+        QMessageBox::warning(this, "Record", QString::fromStdString(error));
+        const QSignalBlocker block(recordButton_);
+        recordButton_->setChecked(false);
+        return;
+    }
+    recordButton_->setText("Stop recording");
+}
+
+void MainWindow::togglePlay()
+{
+    if (engine_.running()) {
+        if (recordButton_->isChecked()) {
+            recordButton_->setChecked(false); // stops the recording (before the input stops)
+        }
+        engine_.stop();
+        timer_->stop();
+        playButton_->setText("Play");
+        status_->setText("Stopped");
+        if (viewWindow_) {
+            viewWindow_->setStatus("Stopped");
+        }
+        spectrogram_->setNetNotes({}, false);
+        piano_.allNotesOff();
+        return;
+    }
+    std::string error;
+    if (!engine_.start(error)) {
+        QMessageBox::warning(this, "Microphone", QString::fromStdString(error));
+        return;
+    }
+    configureViews();
+    playButton_->setText("Stop");
+    timer_->start();
+    refresh();
+}
+
+QString MainWindow::windowText(int channel) const
+{
+    const ColumnFrontend* f = engine_.frontend();
+    if (!f) {
+        return QString();
+    }
+    return QString("%1: %2 samples, centre %3 ms behind")
+        .arg(QString::fromStdString(f->name(channel)))
+        .arg(f->length(channel))
+        .arg(1000.0 * f->centreSeconds(channel), 0, 'f', 1);
+}
+
+void MainWindow::refresh()
+{
+    std::vector<JitColumn> columns;
+    engine_.takeColumns(columns);
+    spectrogram_->addColumns(columns);
+    if (viewWindow_ && viewWindow_->isVisible()) {
+        viewWindow_->spectrogram()->addColumns(columns);
+        viewWindow_->setStatus(windowText(viewWindow_->spectrogram()->channel()) + " | 100 columns/s");
+    }
+
+    const ColumnFrontend* f = engine_.frontend();
+    const Resampler& r = f->resampler();
+    const QString resampling = r.passthrough()
+                                   ? QString("no resampling")
+                                   : QString("resampled to 44100 Hz (%1/%2, %3 ms)")
+                                         .arg(r.up())
+                                         .arg(r.down())
+                                         .arg(1000.0 * r.delaySeconds(), 0, 'f', 2);
+    status_->setText(QString("%1 | %2 Hz, %3 | %4; 300 bands (MIDI 20 2/3-120 1/3), "
+                             "10 ms columns, network every 20 ms | %5 | load %6% | dropped %7")
+                         .arg(QString::fromStdString(engine_.audio().deviceName()))
+                         .arg(engine_.audio().sampleRate(), 0, 'f', 0)
+                         .arg(resampling)
+                         .arg(QString::fromStdString(f->describe()))
+                         .arg(windowText(spectrogram_->channel()))
+                         .arg(100.0 * engine_.frontendLoad(), 0, 'f', 1)
+                         .arg(engine_.audio().droppedSamples()));
+    if (engine_.recording()) {
+        const double seconds = engine_.recordedSamples() / engine_.audio().sampleRate();
+        piano_.drainRecording();
+        piano_.padRecording(static_cast<int64_t>(seconds * piano_.outputRate()));
+        status_->setText(status_->text() + QString(" | ● recording %1 s").arg(seconds, 0, 'f', 1));
+    }
+
+    if (!engine_.netEnabled()) {
+        return;
+    }
+    std::vector<JitNotes> notes;
+    engine_.takeNotes(notes);
+    if (notes.empty()) {
+        return;
+    }
+    for (const JitNotes& n : notes) {
+        if (n.onsetMode && n.starts.any()) {
+            // The starts describe the frame startDelay frames back; its label time is its end + 10 ms
+            const int64_t time = n.end - static_cast<int64_t>(n.startDelay) * ColumnFrontend::kHop + ColumnFrontend::kHop / 2;
+            spectrogram_->addStarts(time, n.starts);
+            if (viewWindow_) {
+                viewWindow_->spectrogram()->addStarts(time, n.starts);
+            }
+            startsSeen_ += static_cast<int64_t>(n.starts.count());
+        }
+    }
+    const JitNotes& latest = notes.back();
+    spectrogram_->setNetNotes(latest.on, true);
+    if (viewWindow_) {
+        viewWindow_->spectrogram()->setNetNotes(latest.on, true);
+    }
+    QString names;
+    for (int i = 0; i < 88; ++i) {
+        if (latest.on[i]) {
+            names += (names.isEmpty() ? "" : " ") + SpectrogramWidget::noteName(21 + i);
+        }
+    }
+    QString decision;
+    if (engine_.calibrated() && engine_.hasCalibration()) {
+        float low = 0.5f, high = 0.5f;
+        engine_.calibratedRange(low, high);
+        decision = QString("calibrated (on at probability %1-%2 by register)").arg(low, 0, 'f', 2).arg(high, 0, 'f', 2);
+    } else {
+        decision = QString("threshold %1").arg(engine_.threshold(), 0, 'f', 2);
+    }
+    const QString detection =
+        latest.onsetMode
+            ? QString("onset head %1 ms, threshold %2, %3 starts | held 100 ms, then while the %4 ms presence head: %5")
+                  .arg(20 * latest.startDelay - 10)
+                  .arg(engine_.onsetThreshold(), 0, 'f', 2)
+                  .arg(startsSeen_)
+                  .arg(20 * latest.delay - 10)
+                  .arg(decision)
+            : QString("head %1 ms | %2").arg(20 * latest.delay - 10).arg(decision);
+    netStatus_->setText(QString("Network: %1 | %2 | %3, off %4 | model %5 ms per frame, load %6%%7")
+                            .arg(names.isEmpty() ? QString(latest.silent ? "- (silence)" : "-") : names)
+                            .arg(QFileInfo(loadedModel_).fileName())
+                            .arg(detection)
+                            .arg(engine_.offThreshold(), 0, 'f', 2)
+                            .arg(engine_.modelMilliseconds(), 0, 'f', 2)
+                            .arg(100.0 * engine_.netLoad(), 0, 'f', 1)
+                            .arg(pianoOn_ ? QString(" | piano: %1 notes, last velocity %2")
+                                                .arg(piano_.notesPlayed())
+                                                .arg(piano_.lastVelocity())
+                                          : QString()));
+}
