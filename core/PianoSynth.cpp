@@ -1,5 +1,7 @@
 #include "PianoSynth.h"
 
+#include "SongPlayer.h"
+
 #include <RtAudio.h>
 
 #include <algorithm>
@@ -91,10 +93,10 @@ bool PianoSynth::load(const std::string& path, std::string& error)
     return true;
 }
 
-bool PianoSynth::start(std::string& error, int requestedDevice)
+bool PianoSynth::start(std::string& error, int requestedDevice, int preferredRate)
 {
     stop();
-    if (!loaded()) {
+    if (!loaded() && !song_) {
         error = "no piano samples loaded";
         return false;
     }
@@ -116,6 +118,10 @@ bool PianoSynth::start(std::string& error, int requestedDevice)
         unsigned int rate = info.preferredSampleRate;
         if (std::find(info.sampleRates.begin(), info.sampleRates.end(), 48000u) != info.sampleRates.end()) {
             rate = 48000;
+        }
+        if (std::find(info.sampleRates.begin(), info.sampleRates.end(), static_cast<unsigned int>(preferredRate))
+            != info.sampleRates.end()) {
+            rate = static_cast<unsigned int>(preferredRate);
         }
         RtAudio::StreamParameters params;
         params.deviceId = device;
@@ -379,6 +385,9 @@ int PianoSynth::callback(void* output, void*, unsigned int frames, double, unsig
     self->render(mono.data(), frames);
     if (self->recording_.load(std::memory_order_relaxed)) {
         self->recordRing_.push(mono.data(), frames);
+    }
+    if (self->song_) {
+        self->song_->render(mono.data(), frames);
     }
     // Interleaved output, the same signal on every channel
     const unsigned int channels = self->channels_;

@@ -1,13 +1,16 @@
 #pragma once
 
+#include "GuitarChords.h"
 #include "JitEngine.h"
 #include "PianoSynth.h"
+#include "SongPlayer.h"
 
 #include <atomic>
 
 #include <QMainWindow>
 #include <QString>
 
+class ChordWidget;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -23,13 +26,18 @@ class MainWindow : public QMainWindow {
 public:
     // device < 0: default input device. netModel: an .hsnet file (empty: models/S-s<seed>.hsnet next to the build
     // directory or in the working directory). pianoBank: the piano's sample bank (empty: models/piano.bank
-    // next to the build directory or in the working directory).
+    // next to the build directory or in the working directory). song: a WAV file to use as the input (empty: the
+    // microphone).
     explicit MainWindow(int device = -1, const QString& netModel = QString(), const QString& pianoBank = QString(),
-                        QWidget* parent = nullptr);
+                        const QString& song = QString(), QWidget* parent = nullptr);
     ~MainWindow() override;
 
 private:
     void togglePlay();
+    bool startInput(std::string& error);
+    void openSong(const QString& path);
+    bool songChosen() const;
+    void resetChord();
     void refresh();
     void rangeChanged(QSlider* moved);
     void configureViews();
@@ -45,12 +53,18 @@ private:
     void setDetect();
     QString windowText(int channel) const;
 
+    SongPlayer song_; // outlives the engine and the output, which use it
     JitEngine engine_;
     SpectrogramWidget* spectrogram_ = nullptr;
     ViewWindow* viewWindow_ = nullptr;
     QPushButton* playButton_ = nullptr;
     QPushButton* recordButton_ = nullptr;
     QString recordDir_;
+    QComboBox* input_ = nullptr; // item 0: the microphone; item 1, once one is open: the song
+    QPushButton* songButton_ = nullptr;
+    QCheckBox* songBox_ = nullptr;
+    ChordDetector chords_;
+    ChordWidget* chordWidget_ = nullptr;
     QSlider* lowSlider_ = nullptr;
     QSlider* highSlider_ = nullptr;
     QLabel* lowLabel_ = nullptr;
@@ -63,13 +77,22 @@ private:
     QComboBox* seed_ = nullptr;
     QComboBox* detect_ = nullptr;
     QComboBox* netHead_ = nullptr;
-    int presenceHead_ = 2; // current index of the presence head (30 ms) and of the onset head (90 ms)
+    int presenceHead_ = 3; // current index of the presence head (70 ms) and of the onset head (90 ms)
     int onsetHead_ = 2;
     int64_t startsSeen_ = 0;
     QCheckBox* calibrated_ = nullptr;
     QSlider* netThreshold_ = nullptr;
     QLabel* netThresholdLabel_ = nullptr;
     QSlider* netOff_ = nullptr;
+    // Calibrated and the two sliders (in steps of 0.05), remembered for each way to detect notes. The presence values,
+    // with the 70 ms head, gave little chord flicker without losing notes on the first GuitarSet test song (README,
+    // Chords).
+    struct Decision {
+        bool calibrated;
+        int threshold, off;
+    };
+    Decision presenceDecision_{false, 18, 4};
+    Decision onsetDecision_{true, 10, 8};
     QLabel* netOffLabel_ = nullptr;
     QLabel* netStatus_ = nullptr;
     QString netModel_;    // explicit model file (--net-model), or empty

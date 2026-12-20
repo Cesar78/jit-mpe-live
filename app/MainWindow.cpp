@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "ChordWidget.h"
 #include "SpectrogramWidget.h"
 #include "ViewWindow.h"
 
@@ -49,7 +50,8 @@ QString firstExisting(const QStringList& candidates)
 
 } // namespace
 
-MainWindow::MainWindow(int device, const QString& netModel, const QString& pianoBank, QWidget* parent)
+MainWindow::MainWindow(int device, const QString& netModel, const QString& pianoBank, const QString& song,
+                       QWidget* parent)
     : QMainWindow(parent), engine_(device), netModel_(netModel), pianoBank_(pianoBank)
 {
     const QString app = QCoreApplication::applicationDirPath();
@@ -61,6 +63,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
                     ? QFileInfo(firstExisting({app + "/../models/S-s1.hsnet", "models/S-s1.hsnet"}))
                           .absolutePath()
                     : QFileInfo(netModel_).absolutePath();
+    piano_.setSong(&song_);
     engine_.setListener([this](const JitNotes& notes) {
         if (pianoOn_) {
             if (notes.onsetMode) {
@@ -84,6 +87,16 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     recordButton_->setToolTip("Writes the input to input.wav and the piano's output (silence while it is off) to\n"
                               "rendered.wav in the working directory, until pressed again. Each recording overwrites\n"
                               "both files. Needs the input running (Play).");
+    input_ = new QComboBox(central);
+    input_->addItem("Microphone");
+    input_->setToolTip("What is analysed: the microphone (or --device), or a song opened from a WAV file.");
+    songButton_ = new QPushButton("Open song...", central);
+    songButton_->setToolTip("Opens a WAV file as the input. Play then plays it from the start.");
+    songBox_ = new QCheckBox("Hear song", central);
+    songBox_->setChecked(true);
+    songBox_->setEnabled(false);
+    songBox_->setToolTip("Sounds the song on the default output. With Play piano on as well, both are mixed; with this\n"
+                         "off, only the detected notes are heard. The song is analysed either way.");
     lowSlider_ = makeNoteSlider(kMinMidi, central);
     highSlider_ = makeNoteSlider(kMaxMidi, central);
     lowSlider_->setToolTip("Lowest note shown (the front end and the network always cover MIDI 21-108)");
@@ -101,6 +114,10 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
 
     controls->addWidget(playButton_);
     controls->addWidget(recordButton_);
+    controls->addSpacing(12);
+    controls->addWidget(input_);
+    controls->addWidget(songButton_);
+    controls->addWidget(songBox_);
     controls->addSpacing(12);
     controls->addWidget(new QLabel("Lowest", central));
     controls->addWidget(lowSlider_);
@@ -131,6 +148,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     detect_ = new QComboBox(central);
     detect_->addItem("Onsets");
     detect_->addItem("Presence");
+    detect_->setCurrentIndex(1);
     detect_->setToolTip("How notes are found.\n"
                         "Onsets: a note is struck at a peak of an onset head (JIT-MPE's stage-2 onset heads, which the\n"
                         "paper uses only for training), sounds for at least 100 ms and then while the 70 ms presence\n"
@@ -148,13 +166,13 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
                          "30, 50, 90 ms; measured median from note-on to decision 59, 63, 80 ms, onset F1 76, 84, 89.5.\n"
                          "Shorter: earlier, less accurate.");
     calibrated_ = new QCheckBox("Calibrated", central);
-    calibrated_->setChecked(true);
+    calibrated_->setChecked(presenceDecision_.calibrated);
     calibrated_->setToolTip("JIT-MPE's released decision biases: a note is on when logit + bias >= 0, with one bias per\n"
                             "head and register (MIDI 21-47, 48-71, 72-91, 92-108), tuned by its authors. Off: one\n"
                             "probability threshold for every note (the slider).");
     netThreshold_ = new QSlider(Qt::Horizontal, central);
     netThreshold_->setRange(6, 19); // 0.30 ... 0.95
-    netThreshold_->setValue(10);
+    netThreshold_->setValue(presenceDecision_.threshold);
     netThreshold_->setMinimumWidth(80);
     netThreshold_->setToolTip("Probability at which a note turns on (when not calibrated). Higher: fewer false notes,\n"
                               "more missed ones.");
@@ -166,7 +184,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     netThresholdLabel_->setMinimumWidth(72);
     netOff_ = new QSlider(Qt::Horizontal, central);
     netOff_->setRange(1, 19); // 0.05 ... 0.95
-    netOff_->setValue(8);
+    netOff_->setValue(presenceDecision_.off);
     netOff_->setMinimumWidth(60);
     netOff_->setToolTip("Off threshold (hysteresis, not part of JIT-MPE): a note that is on stays on until its\n"
                         "probability falls below this value (or its on threshold, if lower). Stops a held note\n"
@@ -208,9 +226,16 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     layout->addLayout(analysis);
     layout->addWidget(status_);
     layout->addWidget(netStatus_);
-    layout->addWidget(spectrogram_, 1);
+    chordWidget_ = new ChordWidget(central);
+    chordWidget_->setToolTip("The major, minor or seventh chord that fits the detected notes best, as a shape in the first\n"
+                             "four frets, or else as a barre chord from the E or A shape. Orange: that exact note is\n"
+                             "detected now. Faded: too few notes sound, so this is the last chord found.");
+    auto* views = new QHBoxLayout;
+    views->addWidget(spectrogram_, 1);
+    views->addWidget(chordWidget_);
+    layout->addLayout(views, 1);
     setCentralWidget(central);
-    resize(1200, 760);
+    resize(1400, 760);
     rangeChanged(nullptr);
     fillHeads();
     applyDecision();
@@ -220,6 +245,19 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(timer_, &QTimer::timeout, this, &MainWindow::refresh);
     connect(playButton_, &QPushButton::clicked, this, &MainWindow::togglePlay);
     connect(recordButton_, &QPushButton::toggled, this, &MainWindow::setRecording);
+    connect(songButton_, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, "Song", QString(), "WAV files (*.wav)");
+        if (!path.isEmpty()) {
+            openSong(path);
+        }
+    });
+    connect(input_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        if (engine_.running()) {
+            togglePlay(); // the other input starts with the next Play
+        }
+        songBox_->setEnabled(songChosen());
+    });
+    connect(songBox_, &QCheckBox::toggled, this, [this](bool audible) { song_.setAudible(audible); });
     connect(lowSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(lowSlider_); });
     connect(highSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(highSlider_); });
     connect(window_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -248,6 +286,10 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(netThreshold_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
     connect(netOff_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
     connect(pianoBox_, &QCheckBox::toggled, this, &MainWindow::setPiano);
+    resetChord();
+    if (!song.isEmpty()) {
+        openSong(song);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -257,6 +299,36 @@ MainWindow::~MainWindow()
     piano_.stopRecording();
     engine_.stop();
     piano_.stop();
+}
+
+bool MainWindow::songChosen() const
+{
+    return input_->currentIndex() == 1;
+}
+
+void MainWindow::openSong(const QString& path)
+{
+    if (engine_.running()) {
+        togglePlay();
+    }
+    std::string error;
+    if (!song_.load(path.toStdString(), error)) {
+        QMessageBox::warning(this, "Song", QString::fromStdString(error));
+        return;
+    }
+    if (input_->count() < 2) {
+        input_->addItem(QString());
+    }
+    input_->setItemText(1, QFileInfo(path).completeBaseName());
+    input_->setCurrentIndex(1);
+    netBox_->setChecked(true); // the notes and the chords need it
+}
+
+void MainWindow::resetChord()
+{
+    chords_.reset();
+    chordWidget_->setMessage(netBox_->isChecked() ? "No chord yet" : "Turn on Network to see the chords");
+    chordWidget_->setChord(nullptr, false, {});
 }
 
 void MainWindow::rangeChanged(QSlider* moved)
@@ -360,6 +432,13 @@ void MainWindow::setDetect()
     piano_.allNotesOff();
     engine_.setDetect(onsetMode() ? JitEngine::Detect::Onsets : JitEngine::Detect::Presence);
     fillHeads();
+    {
+        const QSignalBlocker a(calibrated_), b(netThreshold_), c(netOff_);
+        const Decision& d = onsetMode() ? onsetDecision_ : presenceDecision_;
+        calibrated_->setChecked(d.calibrated);
+        netThreshold_->setValue(d.threshold);
+        netOff_->setValue(d.off);
+    }
     applyDecision();
     spectrogram_->clearStarts();
     if (viewWindow_) {
@@ -376,6 +455,7 @@ void MainWindow::setNet(bool enabled)
         enabled = false;
     }
     engine_.setNetEnabled(enabled);
+    resetChord();
     netStatus_->setVisible(enabled);
     spectrogram_->setNetNotes({}, false);
     spectrogram_->clearStarts();
@@ -388,6 +468,7 @@ void MainWindow::setNet(bool enabled)
 void MainWindow::applyDecision()
 {
     const bool onsets = onsetMode();
+    (onsets ? onsetDecision_ : presenceDecision_) = {calibrated_->isChecked(), netThreshold_->value(), netOff_->value()};
     const bool calibrated = calibrated_->isChecked() && calibrated_->isEnabled();
     netThreshold_->setEnabled(onsets || !calibrated);
     const double threshold = 0.05 * netThreshold_->value();
@@ -406,7 +487,9 @@ void MainWindow::setPiano(bool enabled)
     if (!enabled) {
         pianoOn_ = false;
         piano_.allNotesOff();
-        piano_.stop();
+        if (!(engine_.running() && songChosen())) { // else the output goes on with the song
+            piano_.stop();
+        }
         return;
     }
     std::string error;
@@ -424,7 +507,7 @@ void MainWindow::setPiano(bool enabled)
             return;
         }
     }
-    if (!piano_.start(error)) {
+    if (!piano_.running() && !piano_.start(error)) {
         QMessageBox::warning(this, "Piano", QString::fromStdString(error));
         const QSignalBlocker block(pianoBox_);
         pianoBox_->setChecked(false);
@@ -437,7 +520,7 @@ void MainWindow::setRecording(bool enabled)
 {
     if (!enabled) {
         if (engine_.recording()) {
-            const double seconds = engine_.recordedSamples() / engine_.audio().sampleRate();
+            const double seconds = engine_.recordedSamples() / engine_.input().sampleRate();
             engine_.stopRecording();
             piano_.padRecording(static_cast<int64_t>(seconds * piano_.outputRate()));
             piano_.stopRecording();
@@ -466,6 +549,28 @@ void MainWindow::setRecording(bool enabled)
     recordButton_->setText("Stop recording");
 }
 
+bool MainWindow::startInput(std::string& error)
+{
+    if (!songChosen()) {
+        engine_.setSource(nullptr);
+        return engine_.start(error);
+    }
+    // The output's callback is the song's clock, so the output runs even if nothing is to be heard. At the song's own
+    // rate, if the device has it, the engine gets the file's samples unchanged.
+    if (!piano_.start(error, -1, song_.fileRate())) {
+        return false;
+    }
+    song_.prepare(static_cast<int>(piano_.outputRate()));
+    engine_.setSource(&song_);
+    if (!engine_.start(error)) {
+        if (!pianoOn_) {
+            piano_.stop();
+        }
+        return false;
+    }
+    return true;
+}
+
 void MainWindow::togglePlay()
 {
     if (engine_.running()) {
@@ -480,14 +585,19 @@ void MainWindow::togglePlay()
             viewWindow_->setStatus("Stopped");
         }
         spectrogram_->setNetNotes({}, false);
+        chordWidget_->setChord(chords_.chord(), false, {});
         piano_.allNotesOff();
+        if (!pianoOn_) {
+            piano_.stop(); // it was playing the song
+        }
         return;
     }
     std::string error;
-    if (!engine_.start(error)) {
-        QMessageBox::warning(this, "Microphone", QString::fromStdString(error));
+    if (!startInput(error)) {
+        QMessageBox::warning(this, songChosen() ? "Song" : "Microphone", QString::fromStdString(error));
         return;
     }
+    resetChord();
     configureViews();
     playButton_->setText("Stop");
     timer_->start();
@@ -526,18 +636,32 @@ void MainWindow::refresh()
                                          .arg(1000.0 * r.delaySeconds(), 0, 'f', 2);
     status_->setText(QString("%1 | %2 Hz, %3 | %4; 300 bands (MIDI 20 2/3-120 1/3), "
                              "10 ms columns, network every 20 ms | %5 | load %6% | dropped %7")
-                         .arg(QString::fromStdString(engine_.audio().deviceName()))
-                         .arg(engine_.audio().sampleRate(), 0, 'f', 0)
+                         .arg(QString::fromStdString(engine_.input().name()))
+                         .arg(engine_.input().sampleRate(), 0, 'f', 0)
                          .arg(resampling)
                          .arg(QString::fromStdString(f->describe()))
                          .arg(windowText(spectrogram_->channel()))
                          .arg(100.0 * engine_.frontendLoad(), 0, 'f', 1)
-                         .arg(engine_.audio().droppedSamples()));
+                         .arg(engine_.input().droppedSamples()));
     if (engine_.recording()) {
-        const double seconds = engine_.recordedSamples() / engine_.audio().sampleRate();
+        const double seconds = engine_.recordedSamples() / engine_.input().sampleRate();
         piano_.drainRecording();
         piano_.padRecording(static_cast<int64_t>(seconds * piano_.outputRate()));
         status_->setText(status_->text() + QString(" | ● recording %1 s").arg(seconds, 0, 'f', 1));
+    }
+
+    if (songChosen()) {
+        status_->setText(QString("%1 / %2 s | ")
+                             .arg(std::min(song_.positionSeconds(), song_.durationSeconds()), 0, 'f', 1)
+                             .arg(song_.durationSeconds(), 0, 'f', 1)
+                         + status_->text());
+        if (song_.finished()) {
+            QTimer::singleShot(0, this, [this] { // after this refresh
+                if (engine_.running() && song_.finished()) {
+                    togglePlay();
+                }
+            });
+        }
     }
 
     if (!engine_.netEnabled()) {
@@ -549,6 +673,7 @@ void MainWindow::refresh()
         return;
     }
     for (const JitNotes& n : notes) {
+        chords_.step(n.on);
         if (n.onsetMode && n.starts.any()) {
             // The starts describe the frame startDelay frames back; its label time is its end + 10 ms
             const int64_t time = n.end - static_cast<int64_t>(n.startDelay) * ColumnFrontend::kHop + ColumnFrontend::kHop / 2;
@@ -560,6 +685,7 @@ void MainWindow::refresh()
         }
     }
     const JitNotes& latest = notes.back();
+    chordWidget_->setChord(chords_.chord(), chords_.active(), latest.on);
     spectrogram_->setNetNotes(latest.on, true);
     if (viewWindow_) {
         viewWindow_->spectrogram()->setNetNotes(latest.on, true);

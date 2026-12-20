@@ -32,20 +32,20 @@ struct JitNotes {
     std::array<float, 88> startProbability{}; // their peak probabilities
 };
 
-// Microphone -> front end (JitFrontend, every 10 ms) -> JitModel (every 20 ms) on one worker thread.
+// Input (microphone or any InputSource) -> front end (JitFrontend, every 10 ms) -> JitModel (every 20 ms) on one worker thread.
 //
 // Two ways to detect notes:
-//   - onsets (default when the model has onset heads): a note is struck at a peak of the chosen onset head
+//   - onsets (when the model has onset heads): a note is struck at a peak of the chosen onset head
 //     (OnsetPicker: probability >= the onset threshold, a local maximum, reported one frame later, so onset head d
 //     describes the frame d + 1 back), unless that frame is silent. It then sounds for at least kMinHoldFrames
 //     (100 ms) and for as long after as the 70 ms presence head (d = 4) keeps it on, with the presence decisions
 //     below. Presence alone never starts a note, and a new peak re-strikes a sounding one;
-//   - presence: a note sounds while the chosen presence head says it is on.
+//   - presence (default): a note sounds while the chosen presence head says it is on.
 //
 // Presence decisions, per note and frame of a head:
-//   - calibrated (default): on when logit + bias >= 0, with the released bias of the note's register and the head
+//   - calibrated: on when logit + bias >= 0, with the released bias of the note's register and the head
 //     (MIDI 21-47, 48-71, 72-91, and one for 92-108), i.e. probability >= sigmoid(-bias);
-//   - otherwise: probability >= the threshold;
+//   - otherwise (default): probability >= the threshold;
 //   - hysteresis: a note that is on stays on while its probability is >= min(off threshold, its on threshold);
 //   - silence: if the frame the head describes is silent (short-window variance below -96 dBFS), no note is on.
 class JitEngine {
@@ -56,6 +56,8 @@ public:
     bool start(std::string& error);
     void stop();
     bool running() const { return running_; }
+    // The input used by the next start() (not owned; must outlive the engine's use of it); nullptr: the microphone
+    void setSource(InputSource* source) { source_ = source ? source : &audio_; }
 
     // Loads a model (.hsnet) for the network; may be called while running. Empty path: no network.
     bool setModel(const std::string& path, std::string& error);
@@ -99,7 +101,7 @@ public:
     bool recording() const { return recording_; }
     int64_t recordedSamples() const { return recorded_.load(); }
 
-    const AudioInput& audio() const { return audio_; }
+    const InputSource& input() const { return *source_; }
     const ColumnFrontend* frontend() const { return frontend_.get(); }
     // Fraction of real time spent in the front end and in the network (smoothed); model time per frame
     double frontendLoad() const { return frontLoad_.load(); }
@@ -111,8 +113,8 @@ private:
     void decide(const JitColumn& frame, const std::vector<float>& logits, int heads,
                 const std::vector<float>& onsetLogits, JitNotes& notes);
 
-    int device_;
     AudioInput audio_;
+    InputSource* source_ = &audio_;
     std::unique_ptr<ColumnFrontend> frontend_;
     std::thread worker_;
     std::atomic<bool> running_{false};
@@ -121,11 +123,12 @@ private:
     std::unique_ptr<JitModel> model_;
     bool resetModel_ = true;
     std::atomic<bool> netEnabled_{false};
-    std::atomic<int> head_{2};
-    std::atomic<bool> calibrated_{true};
-    std::atomic<float> threshold_{0.5f};
-    std::atomic<float> offThreshold_{0.4f};
-    std::atomic<Detect> detect_{Detect::Onsets};
+    // Defaults: little chord flicker without losing notes on the first GuitarSet test song (README, Chords)
+    std::atomic<int> head_{3};
+    std::atomic<bool> calibrated_{false};
+    std::atomic<float> threshold_{0.9f};
+    std::atomic<float> offThreshold_{0.2f};
+    std::atomic<Detect> detect_{Detect::Presence};
     std::atomic<int> onsetHead_{2};
     std::atomic<float> onsetThreshold_{0.5f};
     std::vector<OnsetPicker> pickers_; // one per onset head, all run every frame

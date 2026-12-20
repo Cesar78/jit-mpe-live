@@ -13,6 +13,7 @@
 #include <vector>
 
 class RtAudio;
+class SongPlayer;
 
 // A small sample-playback piano on an audio output (RtAudio), for sounding the network detector's notes.
 //
@@ -31,8 +32,12 @@ public:
 
     bool load(const std::string& path, std::string& error);
     bool loaded() const { return !samples_.empty(); }
-    // device < 0: default output device
-    bool start(std::string& error, int device = -1);
+    // device < 0: default output device. preferredRate: used if the device has it (0, or not: 48 kHz). Needs samples
+    // or a song to play.
+    bool start(std::string& error, int device = -1, int preferredRate = 0);
+    // A song mixed into the output by the audio callback (not owned; set while the output is stopped). It is not
+    // part of the recording, which holds the piano alone.
+    void setSong(SongPlayer* song) { song_ = song; }
     void stop();
     bool running() const;
     const std::string& deviceName() const { return deviceName_; }
@@ -100,6 +105,7 @@ private:
     std::vector<Layer> layers_;
     std::vector<Sample> samples_; // region-major: samples_[region * layers + layer]
 
+    SongPlayer* song_ = nullptr;
     std::unique_ptr<RtAudio> audio_;
     double outputRate_ = 48000.0;
     unsigned int channels_ = 2;

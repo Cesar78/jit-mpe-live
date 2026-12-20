@@ -5,3 +5,5 @@ __pycache__/
 # Record button output (when run from here)
 /input.wav
 /rendered.wav
+# recordings to play into the app (e.g. GuitarSet), not redistributed here
+songs/

@@ -18,8 +18,8 @@ constexpr std::size_t kMaxQueuedColumns = 2000; // 20 s, if the GUI stops collec
 } // namespace
 
 JitEngine::JitEngine(int device)
-    : device_(device)
 {
+    audio_.setDevice(device);
 }
 
 JitEngine::~JitEngine()
@@ -30,12 +30,12 @@ JitEngine::~JitEngine()
 bool JitEngine::start(std::string& error)
 {
     stop();
-    if (!audio_.start(error, device_)) {
+    if (!source_->start(error)) {
         return false;
     }
-    const double rate = audio_.sampleRate();
+    const double rate = source_->sampleRate();
     if (rate != std::floor(rate) || rate < 8000.0) {
-        audio_.stop();
+        source_->stop();
         error = "unsupported input rate " + std::to_string(rate);
         return false;
     }
@@ -62,7 +62,7 @@ void JitEngine::stop()
     if (worker_.joinable()) {
         worker_.join();
     }
-    audio_.stop();
+    source_->stop();
 }
 
 bool JitEngine::setModel(const std::string& path, std::string& error)
@@ -158,7 +158,7 @@ bool JitEngine::startRecording(const std::string& path, std::string& error)
         return false;
     }
     std::lock_guard<std::mutex> lock(recordMutex_);
-    if (!recorder_.open(path, static_cast<int>(audio_.sampleRate()), error)) {
+    if (!recorder_.open(path, static_cast<int>(source_->sampleRate()), error)) {
         return false;
     }
     recorded_ = 0;
@@ -262,10 +262,10 @@ void JitEngine::run()
     std::vector<float> logits, onsetLogits;
     std::vector<JitNotes> notes;
     double smoothedFront = 0.0, smoothedNet = 0.0, smoothedMs = 0.0;
-    const double rate = audio_.sampleRate();
+    const double rate = source_->sampleRate();
 
     while (running_) {
-        const std::size_t n = audio_.ring().pop(block.data(), block.size());
+        const std::size_t n = source_->ring().pop(block.data(), block.size());
         if (n == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
