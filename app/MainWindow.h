@@ -35,8 +35,10 @@ public:
 private:
     void togglePlay();
     bool startInput(std::string& error);
-    void openSong(const QString& path);
-    bool songChosen() const;
+    void listen(bool file);
+    void selectInput(bool file);
+    bool chooseSong();
+    bool openSong(const QString& path);
     void resetChord();
     void refresh();
     void rangeChanged(QSlider* moved);
@@ -60,8 +62,12 @@ private:
     QPushButton* playButton_ = nullptr;
     QPushButton* recordButton_ = nullptr;
     QString recordDir_;
-    QComboBox* input_ = nullptr; // item 0: the microphone; item 1, once one is open: the song
-    QPushButton* songButton_ = nullptr;
+    bool fromFile_ = false; // the selected input: the song or the microphone
+    QPushButton* fileButton_ = nullptr;
+    QPushButton* micButton_ = nullptr;
+    QPushButton* openButton_ = nullptr;
+    QLabel* fileLabel_ = nullptr;
+    QString songDir_; // where Open file starts
     QCheckBox* songBox_ = nullptr;
     ChordDetector chords_;
     ChordWidget* chordWidget_ = nullptr;

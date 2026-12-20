@@ -56,8 +56,10 @@ python tools/make_piano_bank.py models/piano.bank --salamander PATH/TO/Salamande
 
 | control | what it does |
 |---|---|
-| Play / Stop | starts or stops the input (default microphone, or `--device`); a song plays from its start |
-| Microphone / song, Open song... | the input: the microphone, or a WAV file |
+| Play / Stop | starts or stops the selected input; a file plays from its start |
+| Listen from file | plays the open WAV file from its start and analyses it; asks for a file if none is open |
+| Listen from mic | analyses the microphone (default input, or `--device`) |
+| Open file... | chooses the WAV file and selects it as the input, without starting it |
 | Hear song | sounds the song. With Play piano on too, both are mixed; with this off, only the piano is heard. The song is analysed either way. |
 | Record | writes `input.wav` (the input) and `rendered.wav` (the piano) until pressed again; each recording overwrites both |
 | Lowest, Highest | the note range shown. The front end and the network always cover MIDI 21–108. |

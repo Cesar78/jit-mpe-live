@@ -76,6 +76,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
 
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
+    auto* inputs = new QHBoxLayout;   // what is listened to
     auto* controls = new QHBoxLayout; // what is shown
     auto* analysis = new QHBoxLayout; // the network
 
@@ -87,11 +88,18 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     recordButton_->setToolTip("Writes the input to input.wav and the piano's output (silence while it is off) to\n"
                               "rendered.wav in the working directory, until pressed again. Each recording overwrites\n"
                               "both files. Needs the input running (Play).");
-    input_ = new QComboBox(central);
-    input_->addItem("Microphone");
-    input_->setToolTip("What is analysed: the microphone (or --device), or a song opened from a WAV file.");
-    songButton_ = new QPushButton("Open song...", central);
-    songButton_->setToolTip("Opens a WAV file as the input. Play then plays it from the start.");
+    playButton_->setToolTip("Starts or stops the selected input");
+    fileButton_ = new QPushButton("Listen from file", central);
+    fileButton_->setCheckable(true);
+    fileButton_->setToolTip("Plays the open file from its start and analyses it (asks for a file if none is open).\n"
+                            "Stops the microphone and turns Network on.");
+    micButton_ = new QPushButton("Listen from mic", central);
+    micButton_->setCheckable(true);
+    micButton_->setToolTip("Analyses the microphone (the default input, or --device).\n"
+                           "Stops the file and turns Network on.");
+    openButton_ = new QPushButton("Open file...", central);
+    openButton_->setToolTip("Chooses the WAV file to listen from and selects it. Play or Listen from file starts it.");
+    fileLabel_ = new QLabel("No file open", central);
     songBox_ = new QCheckBox("Hear song", central);
     songBox_->setChecked(true);
     songBox_->setEnabled(false);
@@ -112,13 +120,15 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     viewBox_->setToolTip("A second window with another front-end window, by default the 85 ms asymmetric one\n"
                          "(faster, less frequency resolution).");
 
-    controls->addWidget(playButton_);
-    controls->addWidget(recordButton_);
-    controls->addSpacing(12);
-    controls->addWidget(input_);
-    controls->addWidget(songButton_);
-    controls->addWidget(songBox_);
-    controls->addSpacing(12);
+    inputs->addWidget(playButton_);
+    inputs->addWidget(recordButton_);
+    inputs->addSpacing(12);
+    inputs->addWidget(fileButton_);
+    inputs->addWidget(micButton_);
+    inputs->addWidget(openButton_);
+    inputs->addWidget(fileLabel_);
+    inputs->addWidget(songBox_);
+    inputs->addStretch(1);
     controls->addWidget(new QLabel("Lowest", central));
     controls->addWidget(lowSlider_);
     controls->addWidget(lowLabel_);
@@ -222,6 +232,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     setWindowChoices(window_, 3);
     spectrogram_->setChannelNames(windowNames());
     setWindowTitle("JIT-MPE spectrogram");
+    layout->addLayout(inputs);
     layout->addLayout(controls);
     layout->addLayout(analysis);
     layout->addWidget(status_);
@@ -235,7 +246,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     views->addWidget(chordWidget_);
     layout->addLayout(views, 1);
     setCentralWidget(central);
-    resize(1400, 760);
+    resize(1400, 840); // room for the spectrogram at two pixels per band
     rangeChanged(nullptr);
     fillHeads();
     applyDecision();
@@ -245,18 +256,9 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(timer_, &QTimer::timeout, this, &MainWindow::refresh);
     connect(playButton_, &QPushButton::clicked, this, &MainWindow::togglePlay);
     connect(recordButton_, &QPushButton::toggled, this, &MainWindow::setRecording);
-    connect(songButton_, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(this, "Song", QString(), "WAV files (*.wav)");
-        if (!path.isEmpty()) {
-            openSong(path);
-        }
-    });
-    connect(input_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
-        if (engine_.running()) {
-            togglePlay(); // the other input starts with the next Play
-        }
-        songBox_->setEnabled(songChosen());
-    });
+    connect(fileButton_, &QPushButton::clicked, this, [this] { listen(true); });
+    connect(micButton_, &QPushButton::clicked, this, [this] { listen(false); });
+    connect(openButton_, &QPushButton::clicked, this, &MainWindow::chooseSong);
     connect(songBox_, &QCheckBox::toggled, this, [this](bool audible) { song_.setAudible(audible); });
     connect(lowSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(lowSlider_); });
     connect(highSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(highSlider_); });
@@ -286,6 +288,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(netThreshold_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
     connect(netOff_, &QSlider::valueChanged, this, &MainWindow::applyDecision);
     connect(pianoBox_, &QCheckBox::toggled, this, &MainWindow::setPiano);
+    selectInput(false);
     resetChord();
     if (!song.isEmpty()) {
         openSong(song);
@@ -301,27 +304,55 @@ MainWindow::~MainWindow()
     piano_.stop();
 }
 
-bool MainWindow::songChosen() const
+void MainWindow::selectInput(bool file)
 {
-    return input_->currentIndex() == 1;
+    fromFile_ = file;
+    fileButton_->setChecked(file);
+    micButton_->setChecked(!file);
+    songBox_->setEnabled(file);
 }
 
-void MainWindow::openSong(const QString& path)
+void MainWindow::listen(bool file)
+{
+    if (engine_.running() && file == fromFile_) {
+        selectInput(file); // already listening to it: undo the click's toggle
+        return;
+    }
+    if (file && !song_.loaded() && !chooseSong()) {
+        selectInput(fromFile_);
+        return;
+    }
+    if (engine_.running()) {
+        togglePlay();
+    }
+    selectInput(file);
+    netBox_->setChecked(true); // the notes and the chords need it
+    togglePlay();
+}
+
+bool MainWindow::chooseSong()
+{
+    const QString path = QFileDialog::getOpenFileName(this, "Open file", songDir_, "WAV files (*.wav *.WAV)");
+    return !path.isEmpty() && openSong(path);
+}
+
+bool MainWindow::openSong(const QString& path)
 {
     if (engine_.running()) {
         togglePlay();
     }
     std::string error;
     if (!song_.load(path.toStdString(), error)) {
-        QMessageBox::warning(this, "Song", QString::fromStdString(error));
-        return;
+        QMessageBox::warning(this, "Open file", QString::fromStdString(error));
+        return false;
     }
-    if (input_->count() < 2) {
-        input_->addItem(QString());
-    }
-    input_->setItemText(1, QFileInfo(path).completeBaseName());
-    input_->setCurrentIndex(1);
+    const QFileInfo info(path);
+    songDir_ = info.absolutePath();
+    fileLabel_->setText(fileLabel_->fontMetrics().elidedText(info.fileName(), Qt::ElideMiddle, 400));
+    fileLabel_->setToolTip(info.absoluteFilePath());
+    selectInput(true);
     netBox_->setChecked(true); // the notes and the chords need it
+    return true;
 }
 
 void MainWindow::resetChord()
@@ -487,7 +518,7 @@ void MainWindow::setPiano(bool enabled)
     if (!enabled) {
         pianoOn_ = false;
         piano_.allNotesOff();
-        if (!(engine_.running() && songChosen())) { // else the output goes on with the song
+        if (!(engine_.running() && fromFile_)) { // else the output goes on with the song
             piano_.stop();
         }
         return;
@@ -551,7 +582,7 @@ void MainWindow::setRecording(bool enabled)
 
 bool MainWindow::startInput(std::string& error)
 {
-    if (!songChosen()) {
+    if (!fromFile_) {
         engine_.setSource(nullptr);
         return engine_.start(error);
     }
@@ -594,7 +625,7 @@ void MainWindow::togglePlay()
     }
     std::string error;
     if (!startInput(error)) {
-        QMessageBox::warning(this, songChosen() ? "Song" : "Microphone", QString::fromStdString(error));
+        QMessageBox::warning(this, fromFile_ ? "Song" : "Microphone", QString::fromStdString(error));
         return;
     }
     resetChord();
@@ -650,7 +681,7 @@ void MainWindow::refresh()
         status_->setText(status_->text() + QString(" | ● recording %1 s").arg(seconds, 0, 'f', 1));
     }
 
-    if (songChosen()) {
+    if (fromFile_) {
         status_->setText(QString("%1 / %2 s | ")
                              .arg(std::min(song_.positionSeconds(), song_.durationSeconds()), 0, 'f', 1)
                              .arg(song_.durationSeconds(), 0, 'f', 1)
