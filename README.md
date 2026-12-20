@@ -1,18 +1,31 @@
 # jit-mpe-live
 
-Real-time note detection from a live instrument, built on JIT-MPE (Kobayashi 2026,
-[github.com/Frieve-A/jit-mpe](https://github.com/Frieve-A/jit-mpe), MIT licence): a C++ port of its front end and
-released model S, with a live spectrogram, the detected notes on a piano roll, and a sampled piano that plays them.
+[![CI](https://github.com/Cesar78/jit-mpe-live/actions/workflows/ci.yml/badge.svg)](https://github.com/Cesar78/jit-mpe-live/actions/workflows/ci.yml)
 
-The goal is an audio-to-MIDI instrument: play a guitar, keyboard or voice into it and get MIDI notes and a
-synthesised sound in real time (see [Roadmap](#roadmap)).
+**Live guitar chord diagrams from audio.** Play a guitar into the microphone, or open a WAV file, and the app shows
+which chord is sounding and how to finger it, while it sounds. It is written in C++ and runs a neural network on the
+CPU in real time.
 
-- **Display:** JIT-MPE's 300-band front end (1/3 semitone, MIDI 20⅔–120), scrolling, with a piano keyboard.
-- **Notes:** from the released model S: its presence heads, with a threshold or its calibrated biases, or its onset
-  heads.
-- **Chords:** the major, minor or seventh chord that fits the notes best, as a live guitar chord diagram.
-- **Input:** the microphone, or a WAV file that is played and analysed at the same time.
-- **Sound:** the notes play on a sampled piano (Salamander Grand Piano) with about 15 ms of output latency.
+![The spectrogram, the detected notes on the keyboard and the chord diagram, following a guitar recording](docs/demo.gif)
+
+*The app following a GuitarSet recording (no sound here). Orange: notes detected at that moment.*
+
+1. **Listen:** audio from the microphone or a file, resampled to 44.1 kHz; a spectrogram column every 10 ms.
+2. **Find the notes:** a small network (103,000 values, 2 ms per 20 ms frame) says which of the 88 piano notes sound.
+3. **Choose the chord:** the major, minor or seventh chord that fits those notes best, as an open shape or a barre
+   chord.
+
+It can also play the detected notes on a sampled piano, about 15 ms of output latency after they are found.
+
+**How well does it work?** On 20 guitar recordings it was not tuned on, the right chord is on screen **65%** of the time,
+with a median delay of 0.38 s: 83% on the rock pieces, 27% on the funk ones. See [Chord accuracy](#chord-accuracy).
+
+**What is new here, and what is JIT-MPE's?** The front end's design, the network and its weights come from JIT-MPE
+(Kobayashi 2026, [github.com/Frieve-A/jit-mpe](https://github.com/Frieve-A/jit-mpe), MIT licence), which is a Python
+research project. This repo adds its streaming C++ port, checked against the original on every push; the app; the live
+note decisions; the piano; the chord detection; and the chord evaluation.
+
+## What is in the repo
 
 | part | what it is |
 |---|---|
@@ -27,32 +40,51 @@ synthesised sound in real time (see [Roadmap](#roadmap)).
 | `tools/export_released.py` | converts the released weights for the C++ code, and writes a reference computed with JIT-MPE's own Python code |
 | `tools/make_piano_bank.py`, `render_midi.py` | the piano's sample bank; rendering MIDI files (e.g. MAESTRO) with exact onset times, for tests |
 | `tools/chord_timeline.cpp` | prints the chords the app would show for a WAV file, with their times (no GUI or audio device) |
+| `tools/evaluate_chords.py` | chord accuracy on GuitarSet recordings |
 | `tests/chord_test.cpp` | the chord shapes and detector, and the song input (needs no model files; `ctest --test-dir build`) |
+| `tests/evaluate_chords_test.py` | the scoring of the chord evaluation |
 | `tests/jit_test.cpp` | the C++ port against JIT-MPE's Python code |
+| `.github/workflows/ci.yml` | builds on Ubuntu 22.04 and 24.04, the tests, and the comparison with JIT-MPE's Python code |
 | `external/jit-mpe` | JIT-MPE itself, as a git submodule pinned at commit 08bbd5a (weights and reference code; not compiled into the app) |
 
 ## Build and run
 
-Needs a C++17 compiler, CMake, Qt 5, RtAudio and FFTW 3 (Debian/Ubuntu: `qtbase5-dev librtaudio-dev libfftw3-dev`),
-and for the tools Python 3.10+ with PyTorch.
+On Ubuntu or Debian:
 
 ```bash
-git clone --recursive <this repo> && cd jit-mpe-live
+sudo apt install cmake ninja-build g++ qtbase5-dev librtaudio-dev libfftw3-dev
+git clone https://github.com/Cesar78/jit-mpe-live && cd jit-mpe-live
 cmake -S . -B build -G Ninja && cmake --build build
 
-# Released weights (and the test reference), from the submodule:
-pip install -e external/jit-mpe
-python tools/export_released.py models --reference SOME_AUDIO.wav --seconds 20 --prefix models/ref
+# The network's weights (1.2 MB), from this repo's release:
+gh release download v0.1.0 --repo Cesar78/jit-mpe-live --dir models --pattern '*.hsnet'
 
+./build/jit_spectrogram          # [--song SONG.wav] [--device N] [--list-devices] [--net-model FILE.hsnet] [--piano-bank FILE]
+```
+
+Without the GitHub command-line tool, download the three `.hsnet` files from the
+[release page](https://github.com/Cesar78/jit-mpe-live/releases/tag/v0.1.0) into `models/`.
+
+Then press **Listen from mic** or **Listen from file**.
+
+Only for **Play piano**, and for development (Python 3.10+ with PyTorch):
+
+```bash
 # The piano's samples, from the Salamander Grand Piano V3 (download it first):
 python tools/make_piano_bank.py models/piano.bank --salamander PATH/TO/SalamanderGrandPiano
 
-./build/jit_spectrogram          # [--song SONG.wav] [--device N] [--list-devices] [--net-model FILE.hsnet] [--piano-bank FILE]
+# The weights exported again from JIT-MPE's, and a reference for jit_test:
+git submodule update --init && pip install -e external/jit-mpe
+python tests/make_reference_audio.py reference.wav
+python tools/export_released.py models --reference reference.wav --seconds 12 --prefix models/ref
+./build/jit_test models/S-s1.hsnet models/ref
 ```
 
 `models/` is not versioned. Recordings (`input.wav` and `rendered.wav`) go to the working directory.
 
 ## Controls
+
+![The whole window](docs/window.png)
 
 | control | what it does |
 |---|---|
@@ -107,19 +139,14 @@ seventh chords:
   up, 200 ms down), and a new chord must win by a margin for 60 ms.
 - **Orange:** that string's exact pitch is detected now. **Faded:** too few notes sound; the last chord is kept.
 
-First test, one GuitarSet recording (`05_SS3-98-C_comp`, microphone, 39 s, a player and progression that JIT-MPE did
-not train on; CC BY 4.0). Every note setting the controls reach was tried on this recording; all of these find its
-16 chords (16 changes would be perfect):
+The default note settings were chosen on one GuitarSet recording, `05_SS3-98-C_comp` (39 s, 16 chords), by trying every
+setting the controls reach. The default finds all 16 chords with each of the three released networks:
 
-| settings | changes shown | right chord on screen | median delay | notes: precision / recall (frames) |
+| settings | changes shown (16 would be perfect) | right chord on screen | median delay | notes: precision / recall (frames) |
 |---|---|---|---|---|
 | Presence, 70 ms, on 0.90, off 0.20 (default) | 26 | 85% | 0.42 s | 84% / 82% |
 | Presence, 150 ms, on 0.90, off 0.90 (fewest changes) | 22 | 78% | 0.51 s | 97% / 35% |
 | Onsets, 90 ms, calibrated, threshold 0.50, off 0.40 | 36 | 82% | 0.36 s | 84% / 81% |
-
-The default is not the one with the fewest changes, which misses most notes and, with seed 3, three of the chords. The
-default finds all 16 with each seed (26, 33 and 31 changes with seeds 1, 3 and 5). It was chosen on this one song, so
-nothing here says how it does on other music.
 
 ### The front end's four windows
 
@@ -136,6 +163,77 @@ FFT zero-padded to a power of two:
 Bands: 300, centred on MIDI 20⅔ + k/3 (26.7 Hz to 8.5 kHz). Values are log(1 + 10⁴·a), shown as dBFS. The display
 gets a column every 10 ms; the network takes every second one (its 20 ms frames). If the frame a head describes is
 silent (short-window variance below −96 dBFS), no note is on, as in JIT-MPE.
+
+## Chord accuracy
+
+Measured on 20 accompaniment recordings by one GuitarSet player (`04`, microphone, 11 min in all): 13 of chords struck
+together, 6 arpeggios and a single-note riff. None was used to choose a setting here. The test runs the app's own
+engine and counts what is on screen, when it is on screen, so its delay costs accuracy.
+
+| 20 recordings | right chord (95% interval) | right root | chords found | median delay | chord changes shown / real |
+|---|---|---|---|---|---|
+| **the app** (network seed 1) | **65%** (55-74) | 65% | 92% | 0.38 s | 567 / 216 |
+| seed 3 | 64% (54-73) | 64% | 90% | 0.42 s | 568 / 216 |
+| seed 5 | 63% (53-73) | 63% | 91% | 0.42 s | 529 / 216 |
+| the same chord choice, given the true notes | 73% (64-81) | 73% | 94% | 0.20 s | 562 / 216 |
+| the best single chord, always shown | 39% (32-48) | 38% | 27% | - | 0 / 216 |
+
+| style (seed 1) | recordings | right chord |
+|---|---|---|
+| Rock | 4 | 83% |
+| Singer-songwriter | 6 | 76% |
+| Bossa nova | 3 | 67% |
+| Jazz | 3 | 61% |
+| Funk | 4 | 27% |
+
+- **The chord choice is the main limit, not the notes.** Even with the annotated notes it reaches only 73%. The chords
+  are judged against the lead sheet, but players add sevenths, ninths and suspensions: Cmaj7 without its root *is* Em,
+  and the detector looks only at the notes of the moment, with no idea of key or of which chords tend to follow.
+- **It still flickers:** 2.6 times as many changes as there are chords, with the true notes too.
+- **Funk is the worst case:** GuitarSet annotates these as played with sevenths and ninths, some without their root,
+  and one piece is a single-note riff (15%).
+- **It does worse than on the song it was tuned on** (86% by this measure), as expected.
+
+How to read the numbers: a seventh counts as its major chord, and half-diminished chords are left out of "right chord",
+as the app cannot name them (they do count for the root). "Found" means shown at some point while the chord lasts. The
+root and the right-chord scores equal `mir_eval`'s `root` and `majmin` on every recording. It is only one
+player. JIT-MPE's authors used four of these recordings (Rock2-142, Rock2-85, Rock3-117, SS1-100) to develop the network, and
+trained it on other players' versions of some of the pieces; without those four the app scores 60%, though that also
+leaves mostly the harder styles.
+
+To repeat it, put GuitarSet's `*_comp_mic.wav` and `.jams` files ([Zenodo](https://zenodo.org/records/3371780)) together
+in a folder (here `songs/`):
+
+```bash
+python3 tools/evaluate_chords.py songs --pattern '04_*' --models models/S-s1.hsnet models/S-s3.hsnet models/S-s5.hsnet
+```
+
+<details><summary>Every recording</summary>
+
+| recording | right chord | root | found | delay | changes shown / real |
+|---|---|---|---|---|---|
+| `04_Rock2-142-D_comp` | 91% | 80% | 100% | 0.13 s | 20 / 13 |
+| `04_SS1-100-C#_comp` | 89% | 89% | 100% | 0.63 s | 5 / 5 |
+| `04_Rock3-117-Bb_comp` | 87% | 87% | 100% | 0.22 s | 17 / 15 |
+| `04_SS1-68-E_comp` | 85% | 85% | 83% | 0.22 s | 6 / 5 |
+| `04_Rock1-90-C#_comp` | 80% | 88% | 100% | 0.20 s | 25 / 5 |
+| `04_SS3-84-Bb_comp` | 80% | 81% | 100% | 0.54 s | 17 / 15 |
+| `04_SS3-98-C_comp` | 78% | 78% | 100% | 0.32 s | 22 / 15 |
+| `04_Rock2-85-F_comp` | 77% | 80% | 100% | 0.85 s | 24 / 13 |
+| `04_BN1-147-Gb_comp` | 76% | 76% | 100% | 0.19 s | 24 / 5 |
+| `04_BN3-119-G_comp` | 70% | 70% | 100% | 0.44 s | 22 / 15 |
+| `04_SS2-88-F_comp` | 70% | 64% | 92% | 0.64 s | 28 / 13 |
+| `04_Jazz2-110-Bb_comp` | 66% | 64% | 92% | 0.17 s | 33 / 13 |
+| `04_Jazz3-137-Eb_comp` | 59% | 59% | 94% | 0.34 s | 42 / 15 |
+| `04_Jazz1-130-D_comp` | 58% | 58% | 100% | 0.54 s | 35 / 5 |
+| `04_BN2-131-B_comp` | 56% | 55% | 92% | 0.19 s | 30 / 13 |
+| `04_Funk1-114-Ab_comp` | 55% | 57% | 100% | 1.01 s | 34 / 5 |
+| `04_SS2-107-Ab_comp` | 52% | 50% | 92% | 0.24 s | 43 / 13 |
+| `04_Funk3-98-A_comp` | 24% | 25% | 69% | 0.46 s | 58 / 15 |
+| `04_Funk2-119-G_comp` | 21% | 24% | 75% | 1.59 s | 58 / 13 |
+| `04_Funk1-97-C_comp` | 15% | 15% | 50% | 3.44 s | 24 / 5 |
+
+</details>
 
 ## Differences from JIT-MPE's Python inference
 
@@ -170,17 +268,16 @@ the song input were developed here.
 
 ## Roadmap
 
-- **Plugin:** a VST3/AU/CLAP plugin and standalone app around the same core, with a built-in synth.
+- **Chord detection:** use the key and the chords before (e.g. a hidden Markov model), weight newly struck notes more
+  than ringing ones, and compare with an existing open-source detector. Tune on other recordings than those above.
+- **Plugin:** a VST3/AU/CLAP plugin around the same core that shows the chord diagram on a track as it plays.
 - **MIDI output:** note-on/off with velocity, and per-note pitch bend from JIT-MPE's fine pitch offsets (MPE).
 - **Note tracking:** a tested module from model outputs to note events, separate from the GUI.
 - **Latency:** earlier note starts (the 0 ms head, an onset trigger) with later correction, measured against F1.
 - **Evaluation bench:** note and chord accuracy and latency per instrument (rendered piano, guitar, strings, organ;
   GuitarSet; live recordings), from the same C++ core run offline.
-- **Chord detection:** steadier at chord changes, evaluated on many recordings and compared with an existing
-  open-source detector.
 - **Front ends:** other front ends behind `ColumnFrontend` (e.g. a causal constant-Q transform).
-- **Portability:** replace FFTW (GPL) with a permissively licensed FFT, CI builds on Linux, macOS and Windows,
-  unit tests that need no model files.
+- **Portability:** replace FFTW (GPL) with a permissively licensed FFT; macOS and Windows builds.
 
 ## Licences
 
@@ -188,3 +285,6 @@ This project's code is under the MIT licence (`LICENSE`). JIT-MPE and its weight
 The app links Qt 5 (LGPL), RtAudio (MIT-style) and FFTW 3 (GPL v2 or later): binaries built with FFTW fall under
 the GPL. The Salamander Grand Piano V3 samples (Alexander Holm, CC BY 3.0) are not included; `make_piano_bank.py`
 builds the bank from your own download.
+
+The demo and the test recordings are from GuitarSet (Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan
+Pablo Bello, [Zenodo](https://zenodo.org/records/3371780), CC BY 4.0). The audio is not included.
