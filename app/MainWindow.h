@@ -26,8 +26,9 @@ class MainWindow : public QMainWindow {
 public:
     // device < 0: default input device. netModel: an .hsnet file (empty: models/S-s<seed>.hsnet next to the build
     // directory or in the working directory). pianoBank: the piano's sample bank (empty: models/piano.bank
-    // next to the build directory or in the working directory). song: a WAV file to use as the input (empty: the
-    // microphone).
+    // next to the build directory or in the working directory). song: a WAV file to use as the input (empty:
+    // songs/04_BN3-119-G_comp_mic.wav next to the build directory or in the working directory if it is there, or else
+    // the microphone).
     explicit MainWindow(int device = -1, const QString& netModel = QString(), const QString& pianoBank = QString(),
                         const QString& song = QString(), QWidget* parent = nullptr);
     ~MainWindow() override;

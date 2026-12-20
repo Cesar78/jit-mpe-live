@@ -65,7 +65,8 @@ gh release download v0.1.0 --repo Cesar78/jit-mpe-live --dir models --pattern '*
 Without the GitHub command-line tool, download the three `.hsnet` files from the
 [release page](https://github.com/Cesar78/jit-mpe-live/releases/tag/v0.1.0) into `models/`.
 
-Then press **Listen from mic** or **Listen from file**.
+Then press **Listen from mic** or **Listen from file**. If `songs/04_BN3-119-G_comp_mic.wav` (a GuitarSet recording) is
+there, it is open at the start, and **Play** plays it.
 
 Only for **Play piano**, and for development (Python 3.10+ with PyTorch):
 

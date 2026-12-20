@@ -27,6 +27,7 @@ namespace {
 constexpr double kSecondsShown = 6.0;
 constexpr int kMinMidi = 21;  // A0
 constexpr int kMaxMidi = 108; // C8
+const QString kDefaultSong = "04_BN3-119-G_comp_mic.wav";
 
 QSlider* makeNoteSlider(int value, QWidget* parent)
 {
@@ -290,8 +291,11 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(pianoBox_, &QCheckBox::toggled, this, &MainWindow::setPiano);
     selectInput(false);
     resetChord();
-    if (!song.isEmpty()) {
-        openSong(song);
+    // Without --song, a GuitarSet recording the chords work well on, if it is there (songs/ is not versioned)
+    const QString start = song.isEmpty() ? firstExisting({app + "/../songs/" + kDefaultSong, "songs/" + kDefaultSong})
+                                         : song;
+    if (!start.isEmpty()) {
+        openSong(start);
     }
 }
 
