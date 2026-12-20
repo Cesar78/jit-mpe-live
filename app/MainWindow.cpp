@@ -499,7 +499,7 @@ void MainWindow::setNet(bool enabled)
 void MainWindow::applyDecision()
 {
     const bool onsets = onsetMode();
-    (onsets ? onsetDecision_ : presenceDecision_) = {calibrated_->isChecked(), netThreshold_->value(), netOff_->value()};
+    (onsets ? onsetDecision_ : presenceDecision_) = Decision{calibrated_->isChecked(), netThreshold_->value(), netOff_->value()};
     const bool calibrated = calibrated_->isChecked() && calibrated_->isEnabled();
     netThreshold_->setEnabled(onsets || !calibrated);
     const double threshold = 0.05 * netThreshold_->value();
