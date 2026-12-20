@@ -166,7 +166,7 @@ silent (short-window variance below −96 dBFS), no note is on, as in JIT-MPE.
 
 ## Chord accuracy
 
-Measured on 20 accompaniment recordings by one GuitarSet player (`04`, microphone, 11 min in all): 13 of chords struck
+Measured on 20 accompaniment recordings by one GuitarSet player (`04`, microphone, 11 min in all): 13 with chords struck
 together, 6 arpeggios and a single-note riff. None was used to choose a setting here. The test runs the app's own
 engine and counts what is on screen, when it is on screen, so its delay costs accuracy.
 
