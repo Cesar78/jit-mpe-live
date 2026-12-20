@@ -15,7 +15,8 @@ CPU in real time.
 3. **Choose the chord:** the major, minor or seventh chord that fits those notes best, as an open shape or a barre
    chord.
 
-It can also play the detected notes on a sampled piano, about 15 ms of output latency after they are found.
+It can also play the detected notes on a sampled piano, about 15 ms of output latency after they are found
+(given a low-latency audio output; see the PulseAudio note under [Build and run](#build-and-run)).
 
 **How well does it work?** On 20 guitar recordings it was not tuned on, the right chord is on screen **65%** of the time,
 with a median delay of 0.38 s: 83% on the rock pieces, 27% on the funk ones. See [Chord accuracy](#chord-accuracy).
@@ -64,6 +65,12 @@ gh release download v0.1.0 --repo Cesar78/jit-mpe-live --dir models --pattern '*
 
 Without the GitHub command-line tool, download the three `.hsnet` files from the
 [release page](https://github.com/Cesar78/jit-mpe-live/releases/tag/v0.1.0) into `models/`.
+
+**If the sound lags the display** (PulseAudio): some built-in sound cards run with a fixed output buffer of about
+150 ms, so every app is that late. Check with `pactl list sinks` (`Latency:` of your output). A per-user
+`~/.config/pulse/daemon.conf` (a copy of `/etc/pulse/daemon.conf`) with `default-fragments = 2` and
+`default-fragment-size-msec = 5`, then `systemctl --user restart pulseaudio`, brought it to about 4 ms on the laptop
+this was developed on (a total of 12 ms with the app's own buffer). If the sound crackles, try larger fragments.
 
 Then press **Listen from mic** or **Listen from file**. If `songs/04_BN3-119-G_comp_mic.wav` (a GuitarSet recording) is
 there, it is open at the start, and **Play** plays it.
