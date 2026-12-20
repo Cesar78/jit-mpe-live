@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qtbase5-dev librtaudio-dev libfftw3-dev
+      - name: Build the app, tools and tests
+        run: |
+          cmake -S . -B build -G Ninja -DJIT_NATIVE=OFF
+          cmake --build build
+      - name: Chord shapes, chord detector and song input
+        run: ctest --test-dir build --output-on-failure
+      - name: Scoring of the chord evaluation
+        run: python3 tests/evaluate_chords_test.py
+      - name: The app runs (--help)
+        run: QT_QPA_PLATFORM=offscreen ./build/jit_spectrogram --help
+
+  parity:
+    name: C++ port against JIT-MPE's Python code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libfftw3-dev
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e external/jit-mpe
+      - name: Export the weights and a reference with JIT-MPE's code
+        run: |
+          python tests/make_reference_audio.py reference.wav
+          python tools/export_released.py models --reference reference.wav --seconds 12 --prefix models/ref
+      - name: Compare
+        run: |
+          cmake -S . -B build -G Ninja -DJIT_NATIVE=OFF -DJIT_GUI=OFF
+          cmake --build build
+          ./build/jit_test models/S-s1.hsnet models/ref
