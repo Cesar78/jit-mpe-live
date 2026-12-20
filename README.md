@@ -161,6 +161,13 @@ compares the C++ port with it. On the first 20 s of a rendered MAESTRO piece:
 | resampler, 1 kHz sine | −63.6 dB error, the same as scipy's `resample_poly` |
 | cost | front end 0.3 ms per 10 ms column (3% of a core); model 1.9 ms per 20 ms frame (9.5%) |
 
+## History
+
+This project began as a private prototype in October 2026: first a real-time spectrogram, then the sampled piano and the
+C++ port of JIT-MPE in late November. That code moved here on 19 December 2026, so its earlier commits are not in this
+history. The prototype stays private because it also contains other, confidential work. The guitar chord detection and
+the song input were developed here.
+
 ## Roadmap
 
 - **Plugin:** a VST3/AU/CLAP plugin and standalone app around the same core, with a built-in synth.
