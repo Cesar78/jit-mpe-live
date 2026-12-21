@@ -76,9 +76,10 @@ void SongPlayer::render(float* out, unsigned int frames)
     const std::size_t n = std::min<std::size_t>(frames, samples_.size() - position);
     const float* song = samples_.data() + position;
     dropped_ += ring_.push(song, n);
-    if (audible_) {
+    const float volume = volume_;
+    if (audible_ && volume > 0.0f) {
         for (std::size_t i = 0; i < n; ++i) {
-            out[i] = std::clamp(out[i] + song[i], -1.0f, 1.0f);
+            out[i] = std::clamp(out[i] + volume * song[i], -1.0f, 1.0f);
         }
     }
     position_ = position + n;

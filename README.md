@@ -100,7 +100,7 @@ python tools/export_released.py models --reference reference.wav --seconds 12 --
 | Listen from file | plays the open WAV file from its start and analyses it; asks for a file if none is open |
 | Listen from mic | analyses the microphone (default input, or `--device`) |
 | Open file... | chooses the WAV file and selects it as the input, without starting it |
-| Hear song | sounds the song. With Play piano on too, both are mixed; with this off, only the piano is heard. The song is analysed either way. |
+| Hear song | sounds the song. With Play piano on too, both are mixed; with this off, only the piano is heard. The song is analysed either way. Its slider sets the song's volume (what is heard only, not what is analysed). |
 | Record | writes `input.wav` (the input) and `rendered.wav` (the piano) until pressed again; each recording overwrites both |
 | Lowest, Highest | the note range shown. The front end and the network always cover MIDI 21–108. |
 | Window | which of JIT-MPE's four windows is shown (see below); model S reads the two asymmetric ones |
@@ -112,7 +112,7 @@ python tools/export_released.py models --reference reference.wav --seconds 12 --
 | Calibrated | JIT-MPE's decision rule for presence: a note is on when logit + bias ≥ 0, with one released bias per head and register (MIDI 21–47, 48–71, 72–91, 92–108). In Onsets mode it applies to the presence head that holds struck notes. |
 | threshold slider | Presence, when not calibrated: one probability threshold for every note. Onsets: the onset threshold, the smallest peak that counts as a start (default 0.50). |
 | off slider | hysteresis (not part of JIT-MPE): a note that is on stays on until its presence probability falls below min(off, its on threshold). 0.95 means no hysteresis. |
-| Play piano | sounds the notes on the sampled piano. Presence: velocity 127 × probability at the rising edge, a note-off when the note turns off. Onsets: a note-on at every start (re-striking a sounding note), velocity 127 × the peak's probability, a note-off when the note is released. |
+| Play piano | sounds the notes on the sampled piano. Presence: velocity 127 × probability at the rising edge, a note-off when the note turns off. Onsets: a note-on at every start (re-striking a sounding note), velocity 127 × the peak's probability, a note-off when the note is released. Its slider sets the piano's volume; Record writes the piano at full volume. |
 
 ### Onsets and presence
 

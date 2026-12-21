@@ -35,6 +35,8 @@ public:
     std::size_t droppedSamples() const override { return dropped_.load(); }
 
     void setAudible(bool audible) { audible_ = audible; }
+    // Gain of the song in the output (0-1); the engine always gets the song as it is in the file
+    void setVolume(float gain) { volume_ = gain; }
     bool finished() const { return finished_; }
     double positionSeconds() const { return rate_ > 0 ? static_cast<double>(position_.load()) / rate_ : 0.0; }
     double durationSeconds() const { return fileRate_ > 0 ? static_cast<double>(original_.size()) / fileRate_ : 0.0; }
@@ -54,6 +56,7 @@ private:
     std::atomic<std::size_t> position_{0};
     std::atomic<bool> finished_{false};
     std::atomic<bool> audible_{true};
+    std::atomic<float> volume_{1.0f};
     SampleRing ring_;
     std::atomic<std::size_t> dropped_{0};
 };

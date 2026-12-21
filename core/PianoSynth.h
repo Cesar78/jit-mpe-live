@@ -38,6 +38,8 @@ public:
     // A song mixed into the output by the audio callback (not owned; set while the output is stopped). It is not
     // part of the recording, which holds the piano alone.
     void setSong(SongPlayer* song) { song_ = song; }
+    // Gain of the piano in the output (0-1). The recording holds the piano at full volume.
+    void setVolume(float gain) { volume_ = gain; }
     void stop();
     bool running() const;
     const std::string& deviceName() const { return deviceName_; }
@@ -106,6 +108,7 @@ private:
     std::vector<Sample> samples_; // region-major: samples_[region * layers + layer]
 
     SongPlayer* song_ = nullptr;
+    std::atomic<float> volume_{1.0f};
     std::unique_ptr<RtAudio> audio_;
     double outputRate_ = 48000.0;
     unsigned int channels_ = 2;

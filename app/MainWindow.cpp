@@ -39,6 +39,24 @@ QSlider* makeNoteSlider(int value, QWidget* parent)
     return slider;
 }
 
+// 0-100 %, 100 at the start
+QSlider* makeVolumeSlider(QWidget* parent)
+{
+    auto* slider = new QSlider(Qt::Horizontal, parent);
+    slider->setRange(0, 100);
+    slider->setValue(100);
+    slider->setPageStep(10);
+    slider->setFixedWidth(90);
+    return slider;
+}
+
+// Slider position to gain: squared, so that equal steps sound roughly equal (50 % is about -12 dB)
+float volumeGain(int percent)
+{
+    const float x = static_cast<float>(percent) / 100.0f;
+    return x * x;
+}
+
 QString firstExisting(const QStringList& candidates)
 {
     for (const QString& c : candidates) {
@@ -106,6 +124,12 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     songBox_->setEnabled(false);
     songBox_->setToolTip("Sounds the song on the default output. With Play piano on as well, both are mixed; with this\n"
                          "off, only the detected notes are heard. The song is analysed either way.");
+    songVolume_ = makeVolumeSlider(central);
+    songVolume_->setEnabled(false);
+    songVolume_->setToolTip("Volume of the song on the output. The network always analyses the song as it is in the\n"
+                            "file, whatever the volume. The microphone is not sounded.");
+    songVolumeLabel_ = new QLabel("100%", central);
+    songVolumeLabel_->setMinimumWidth(36);
     lowSlider_ = makeNoteSlider(kMinMidi, central);
     highSlider_ = makeNoteSlider(kMaxMidi, central);
     lowSlider_->setToolTip("Lowest note shown (the front end and the network always cover MIDI 21-108)");
@@ -129,6 +153,8 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     inputs->addWidget(openButton_);
     inputs->addWidget(fileLabel_);
     inputs->addWidget(songBox_);
+    inputs->addWidget(songVolume_);
+    inputs->addWidget(songVolumeLabel_);
     inputs->addStretch(1);
     controls->addWidget(new QLabel("Lowest", central));
     controls->addWidget(lowSlider_);
@@ -207,6 +233,10 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
                           "output: a note starts when the network turns it on, with velocity 127 x its probability,\n"
                           "and stops when it turns off. Use headphones: if the input hears the piano, the notes\n"
                           "feed back.");
+    pianoVolume_ = makeVolumeSlider(central);
+    pianoVolume_->setToolTip("Volume of the piano on the output. Record writes the piano at full volume.");
+    pianoVolumeLabel_ = new QLabel("100%", central);
+    pianoVolumeLabel_->setMinimumWidth(36);
 
     analysis->addWidget(netBox_);
     analysis->addWidget(seed_);
@@ -221,6 +251,8 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     analysis->addWidget(netOffLabel_);
     analysis->addSpacing(12);
     analysis->addWidget(pianoBox_);
+    analysis->addWidget(pianoVolume_);
+    analysis->addWidget(pianoVolumeLabel_);
     analysis->addStretch(1);
 
     status_ = new QLabel("Stopped", central);
@@ -260,7 +292,18 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     connect(fileButton_, &QPushButton::clicked, this, [this] { listen(true); });
     connect(micButton_, &QPushButton::clicked, this, [this] { listen(false); });
     connect(openButton_, &QPushButton::clicked, this, &MainWindow::chooseSong);
-    connect(songBox_, &QCheckBox::toggled, this, [this](bool audible) { song_.setAudible(audible); });
+    connect(songBox_, &QCheckBox::toggled, this, [this](bool audible) {
+        song_.setAudible(audible);
+        songVolume_->setEnabled(audible && songBox_->isEnabled());
+    });
+    connect(songVolume_, &QSlider::valueChanged, this, [this](int percent) {
+        song_.setVolume(volumeGain(percent));
+        songVolumeLabel_->setText(QString("%1%").arg(percent));
+    });
+    connect(pianoVolume_, &QSlider::valueChanged, this, [this](int percent) {
+        piano_.setVolume(volumeGain(percent));
+        pianoVolumeLabel_->setText(QString("%1%").arg(percent));
+    });
     connect(lowSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(lowSlider_); });
     connect(highSlider_, &QSlider::valueChanged, this, [this] { rangeChanged(highSlider_); });
     connect(window_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -314,6 +357,7 @@ void MainWindow::selectInput(bool file)
     fileButton_->setChecked(file);
     micButton_->setChecked(!file);
     songBox_->setEnabled(file);
+    songVolume_->setEnabled(file && songBox_->isChecked());
 }
 
 void MainWindow::listen(bool file)

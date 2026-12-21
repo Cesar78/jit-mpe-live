@@ -386,6 +386,12 @@ int PianoSynth::callback(void* output, void*, unsigned int frames, double, unsig
     if (self->recording_.load(std::memory_order_relaxed)) {
         self->recordRing_.push(mono.data(), frames);
     }
+    const float volume = self->volume_.load(std::memory_order_relaxed);
+    if (volume != 1.0f) {
+        for (unsigned int i = 0; i < frames; ++i) {
+            mono[i] *= volume;
+        }
+    }
     if (self->song_) {
         self->song_->render(mono.data(), frames);
     }

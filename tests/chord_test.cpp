@@ -173,6 +173,18 @@ void song(const std::string& path)
     std::vector<float> block(256, 0.0f);
     p.render(block.data(), 256);
     check(block == std::vector<float>(256, 0.0f) && p.ring().pop(analysed.data(), 1000) == 256, "muted song");
+    // At a quarter volume: heard quieter, analysed as in the file
+    p.setAudible(true);
+    p.setVolume(0.25f);
+    check(p.start(error), error);
+    p.render(block.data(), 256);
+    analysed.resize(256);
+    p.ring().pop(analysed.data(), 256);
+    same = true;
+    for (std::size_t i = 0; i < 256; ++i) {
+        same = same && std::abs(block[i] - 0.25f * x[i]) < 1e-6f && analysed[i] == x[i];
+    }
+    check(same, "song volume");
     p.stop();
     // Another output rate
     p.prepare(48000);

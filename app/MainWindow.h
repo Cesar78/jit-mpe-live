@@ -70,6 +70,8 @@ private:
     QLabel* fileLabel_ = nullptr;
     QString songDir_; // where Open file starts
     QCheckBox* songBox_ = nullptr;
+    QSlider* songVolume_ = nullptr;
+    QLabel* songVolumeLabel_ = nullptr;
     ChordDetector chords_;
     ChordWidget* chordWidget_ = nullptr;
     QSlider* lowSlider_ = nullptr;
@@ -107,6 +109,8 @@ private:
     QString loadedModel_; // the file the engine holds
 
     QCheckBox* pianoBox_ = nullptr;
+    QSlider* pianoVolume_ = nullptr;
+    QLabel* pianoVolumeLabel_ = nullptr;
     QString pianoBank_;
     PianoSynth piano_;
     std::atomic<bool> pianoOn_{false};
