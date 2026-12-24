@@ -42,8 +42,11 @@ note decisions; the piano; the chord detection; and the chord evaluation.
 | `tools/make_piano_bank.py`, `render_midi.py` | the piano's sample bank; rendering MIDI files (e.g. MAESTRO) with exact onset times, for tests |
 | `tools/chord_timeline.cpp` | prints the chords the app would show for a WAV file, with their times (no GUI or audio device) |
 | `tools/evaluate_chords.py` | chord accuracy on GuitarSet recordings |
+| `tools/make_mixes.py` | GuitarSet recordings mixed with a synthetic band that follows their beats, chords and key |
+| `tools/separate_stems.py` | splits mixes with Demucs (e.g. everything but the drums) for the chord evaluation |
 | `tests/chord_test.cpp` | the chord shapes and detector, and the song input (needs no model files; `ctest --test-dir build`) |
 | `tests/evaluate_chords_test.py` | the scoring of the chord evaluation |
+| `tests/make_mixes_test.py` | the synthetic band's notes |
 | `tests/jit_test.cpp` | the C++ port against JIT-MPE's Python code |
 | `.github/workflows/ci.yml` | builds on Ubuntu 22.04 and 24.04, the tests, and the comparison with JIT-MPE's Python code |
 | `external/jit-mpe` | JIT-MPE itself, as a git submodule pinned at commit 08bbd5a (weights and reference code; not compiled into the app) |
@@ -243,6 +246,61 @@ python3 tools/evaluate_chords.py songs --pattern '04_*' --models models/S-s1.hsn
 
 </details>
 
+### With a band
+
+GuitarSet is solo guitar. To see what a band does to the chords, `tools/make_mixes.py` adds a backing to the same 20
+recordings. The backing follows each recording's own beat grid, lead-sheet chords and key, and is rendered with the
+FluidR3 General MIDI SoundFont. There are four levels, each adding a harder kind of interference: drums; drums and a
+bass on the roots; drums and a bass line (fifths, chord tones, approach notes, walking in jazz); and the whole band
+(drums, bass line, keys with sevenths and ninths, and a melody that also plays notes outside the chord). Each level is
+mixed with the guitar as loud as the backing (0 dB) and with the backing twice as loud (-6 dB, RMS).
+
+`tools/separate_stems.py` then splits each mix with [Demucs](https://github.com/facebookresearch/demucs) `htdemucs_6s`
+(MIT), which has a guitar stem, in two ways: the guitar stem alone, and everything but the drums.
+
+| 20 recordings, right chord (seed 1) | the mix | guitar stem | **all but the drums** | chord changes shown, mix / all but the drums (real: 216) |
+|---|---|---|---|---|
+| guitar alone | 65% | 65% | 65% | 567 / 574 |
+| + drums, 0 dB | 55% | 63% | **64%** | 488 / 545 |
+| + drums, -6 dB | 52% | 59% | **60%** | 390 / 529 |
+| + bass on the roots, 0 dB | 77% | 58% | 79% | 481 / 465 |
+| + bass on the roots, -6 dB | 76% | 56% | 78% | 453 / 464 |
+| + bass line, 0 dB | 65% | 59% | 65% | 712 / 713 |
+| + bass line, -6 dB | 62% | 56% | 62% | 726 / 724 |
+| whole band, 0 dB | 56% | 48% | 58% | 843 / 832 |
+| whole band, -6 dB | 53% | 40% | 54% | 866 / 844 |
+
+All but the drums against the mix, recording by recording (paired bootstrap):
+
+| | difference | 95% interval | recordings better / worse |
+|---|---|---|---|
+| + drums, 0 dB | +10.2 points | +4.3 to +17.1 | 15 / 5 |
+| + drums, -6 dB | +8.9 points | +2.2 to +16.2 | 15 / 5 |
+| + bass line, 0 dB | -1.2 points | -4.5 to +1.6 | 9 / 9 |
+| whole band, 0 dB | +2.5 points | -0.1 to +5.5 | 13 / 5 |
+| whole band, -6 dB | +1.1 points | -1.7 to +4.0 | 9 / 7 |
+
+- **Drums cost about 10 points, and removing them wins nearly all of it back.**
+- **The guitar stem alone is worse than the mix** whenever other instruments play notes. Demucs puts much of the keys and
+  the melody into its guitar stem, and takes away the bass, which helps: a bass on the roots *raises* the score to 77%
+  (it does the detector's root-in-the-bass work). For playing a song on the guitar, the chord the whole band sounds is
+  what matters, so the app's option keeps everything but the drums.
+- **With a whole band, removing the drums helps little** (+2.5 points, not clearly more than chance). The other pitched
+  parts are the problem: their sevenths, ninths and passing notes make the diagram change about 840 times for 216
+  chords. That is the chord detector's job, not the separation's.
+- **Limits:** General MIDI instruments are cleaner and more regular than real players, and the backing has no room or
+  effects, so real recordings may differ either way. Demucs's training data is not fully public. It is one player.
+
+Demucs separates at 0.45 times real time on an 8-thread laptop CPU, using 1.3 GB of memory. To repeat it (Python with
+numpy, `pyfluidsynth` and the system libfluidsynth, a General MIDI SoundFont such as Debian's `fluid-soundfont-gm`,
+PyTorch and Demucs):
+
+```bash
+python3 tools/make_mixes.py songs songs/mixes --pattern '04_*'
+python3 tools/separate_stems.py songs/mixes/clean songs/mixes/*dB --drop drums   # or --keep guitar
+python3 tools/evaluate_chords.py songs/mixes/band_+0dB_nodrums
+```
+
 ## Differences from JIT-MPE's Python inference
 
 - **Resampling:** `Resampler` uses scipy's `resample_poly` filter (0.23 ms delay at 48 kHz), where JIT-MPE uses soxr
@@ -292,7 +350,8 @@ the song input were developed here.
 This project's code is under the MIT licence (`LICENSE`). JIT-MPE and its weights are MIT (`external/jit-mpe`).
 The app links Qt 5 (LGPL), RtAudio (MIT-style) and FFTW 3 (GPL v2 or later): binaries built with FFTW fall under
 the GPL. The Salamander Grand Piano V3 samples (Alexander Holm, CC BY 3.0) are not included; `make_piano_bank.py`
-builds the bank from your own download.
+builds the bank from your own download. The tools for the band mixes use the FluidR3 General MIDI SoundFont (MIT,
+not included) and Demucs (MIT, weights downloaded by Demucs itself).
 
 The demo and the test recordings are from GuitarSet (Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye and Juan
 Pablo Bello, [Zenodo](https://zenodo.org/records/3371780), CC BY 4.0). The audio is not included.

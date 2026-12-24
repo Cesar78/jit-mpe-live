@@ -31,6 +31,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Scoring of the chord evaluation
         run: python3 tests/evaluate_chords_test.py
+      - name: Notes of the synthetic band
+        run: python3 tests/make_mixes_test.py
       - name: The app runs (--help)
         run: QT_QPA_PLATFORM=offscreen ./build/jit_spectrogram --help
 
