@@ -128,9 +128,11 @@ void SongPlayer::render(float* out, unsigned int frames)
     }
     const std::size_t position = position_;
     const std::size_t n = std::min<std::size_t>(frames, samples_.size() - position);
-    const float* song = samples_.data() + position;
-    const bool analysis = analysis_.size() == samples_.size(); // empty until prepared at this rate
-    dropped_ += ring_.push(analysis ? analysis_.data() + position : song, n);
+    // The analysis track when there is one (empty until prepared at this rate): heard and analysed alike, so the
+    // spectrogram, the notes and the piano keep the same timing as with the song
+    const bool analysis = analysis_.size() == samples_.size();
+    const float* song = (analysis ? analysis_.data() : samples_.data()) + position;
+    dropped_ += ring_.push(song, n);
     const float volume = volume_;
     if (audible_ && volume > 0.0f) {
         for (std::size_t i = 0; i < n; ++i) {

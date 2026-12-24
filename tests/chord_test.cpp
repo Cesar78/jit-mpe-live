@@ -188,8 +188,8 @@ void song(const std::string& path)
     p.stop();
     p.setVolume(1.0f);
 
-    // An analysis track (here the song upside down): heard, the song; analysed, the track. Set while playing, it takes
-    // over at the same position, and clearing it goes back to the song.
+    // An analysis track (here the song upside down) replaces the song, heard and analysed alike. Set while playing, it
+    // takes over at the same sample in both, and clearing it goes back to the song.
     const std::string trackPath = path + ".analysis.wav";
     std::vector<float> track(x.size() - 10); // a little shorter: padded
     for (std::size_t i = 0; i < track.size(); ++i) {
@@ -209,14 +209,23 @@ void song(const std::string& path)
     check(p.ring().pop(analysed.data(), 512) == 512, "analysis track: samples");
     same = true;
     for (std::size_t i = 0; i < 256; ++i) {
-        same = same && analysed[i] == x[i] && analysed[256 + i] == -x[256 + i] && block[i] == x[256 + i];
+        same = same && analysed[i] == x[i] && analysed[256 + i] == -x[256 + i] && block[i] == -x[256 + i];
     }
     check(same, "analysis track: heard and analysed");
     p.clearAnalysis();
+    std::fill(block.begin(), block.end(), 0.0f);
     p.render(block.data(), 256);
-    check(p.ring().pop(analysed.data(), 256) == 256 && analysed[0] == x[512] && !p.hasAnalysis(), "analysis cleared");
+    check(p.ring().pop(analysed.data(), 256) == 256 && analysed[0] == x[512] && block[0] == x[512] && !p.hasAnalysis(),
+          "analysis cleared");
     p.stop();
     // Prepared at another rate after loading: as long as the song. A track of another length is refused.
+    p.prepare(48000);
+    check(p.start(error), error);
+    std::vector<float> song48(1024, 0.0f);
+    p.render(song48.data(), song48.size());
+    p.stop();
+    p.ring().clear();
+    p.prepare(44100);
     check(p.loadAnalysis(trackPath, error), error);
     p.prepare(48000);
     check(p.start(error), error);
@@ -225,7 +234,7 @@ void song(const std::string& path)
     analysed.assign(1024, 0.0f);
     same = p.ring().pop(analysed.data(), 1024) == 1024;
     for (std::size_t i = 0; i < 1000; ++i) { // the track is the song upside down, resampled the same way
-        same = same && std::abs(analysed[i] + heard48[i]) < 1e-6f;
+        same = same && analysed[i] == heard48[i] && std::abs(heard48[i] + song48[i]) < 1e-6f;
     }
     check(same, "analysis track at 48 kHz");
     p.stop();

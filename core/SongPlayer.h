@@ -15,8 +15,8 @@
 // Use: load(), prepare(the output's rate), then start() / stop() (through the engine). It plays once from the
 // beginning, followed by kTailSeconds of silence so that the last notes' outputs come out; then finished() is true.
 //
-// An analysis track (e.g. the song without its drums, the same length and rate) can replace what the engine gets,
-// while what is heard stays the song. It can be set or cleared while playing, and takes over at the same position.
+// An analysis track (e.g. the song without its drums, the same length and rate, sample-aligned) can replace the song,
+// both heard and analysed. It can be set or cleared while playing, and takes over at the same position.
 class SongPlayer : public InputSource {
 public:
     static constexpr double kTailSeconds = 0.5;
@@ -44,7 +44,7 @@ public:
     std::size_t droppedSamples() const override { return dropped_.load(); }
 
     void setAudible(bool audible) { audible_ = audible; }
-    // Gain of the song in the output (0-1); the engine always gets the song as it is in the file
+    // Gain of the song in the output (0-1); the engine always gets the track at full level
     void setVolume(float gain) { volume_ = gain; }
     bool finished() const { return finished_; }
     double positionSeconds() const { return rate_ > 0 ? static_cast<double>(position_.load()) / rate_ : 0.0; }

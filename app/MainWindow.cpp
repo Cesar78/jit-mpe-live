@@ -142,10 +142,10 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
                          "off, only the detected notes are heard. The song is analysed either way.");
     drumsBox_ = new QCheckBox("Remove drums", central);
     drumsBox_->setEnabled(false);
-    drumsBox_->setToolTip("Analyses the song without its drums; you still hear all of it. Demucs (htdemucs_6s)\n"
-                          "separates the drums in a Python process: about half the song's length the first time,\n"
-                          "then cached.\n"
-                          "Until it is ready the whole song is analysed. With a band, it wins back most of what the\n"
+    drumsBox_->setToolTip("Plays and analyses the song without its drums. Demucs (htdemucs_6s) separates the drums\n"
+                          "in a Python process: about half the song's length the first time, then cached.\n"
+                          "Until it is ready you hear and analyse the whole song; then both switch at the same\n"
+                          "position, with the same timing. With a band, it wins back most of what the\n"
                           "drums cost the chords (README, Chord accuracy). While it separates, the box counts the\n"
                           "seconds. Needs Python with PyTorch and Demucs.");
     separationTimer_ = new QTimer(this);
