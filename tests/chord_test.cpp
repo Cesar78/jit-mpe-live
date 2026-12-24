@@ -186,6 +186,60 @@ void song(const std::string& path)
     }
     check(same, "song volume");
     p.stop();
+    p.setVolume(1.0f);
+
+    // An analysis track (here the song upside down): heard, the song; analysed, the track. Set while playing, it takes
+    // over at the same position, and clearing it goes back to the song.
+    const std::string trackPath = path + ".analysis.wav";
+    std::vector<float> track(x.size() - 10); // a little shorter: padded
+    for (std::size_t i = 0; i < track.size(); ++i) {
+        track[i] = -x[i];
+    }
+    {
+        WavWriter w;
+        check(w.open(trackPath, 44100, error), error);
+        w.write(track.data(), track.size());
+    }
+    check(p.start(error), error);
+    p.render(block.data(), 256);
+    check(p.loadAnalysis(trackPath, error) && p.hasAnalysis(), "analysis track: " + error);
+    std::fill(block.begin(), block.end(), 0.0f);
+    p.render(block.data(), 256);
+    analysed.assign(512, 0.0f);
+    check(p.ring().pop(analysed.data(), 512) == 512, "analysis track: samples");
+    same = true;
+    for (std::size_t i = 0; i < 256; ++i) {
+        same = same && analysed[i] == x[i] && analysed[256 + i] == -x[256 + i] && block[i] == x[256 + i];
+    }
+    check(same, "analysis track: heard and analysed");
+    p.clearAnalysis();
+    p.render(block.data(), 256);
+    check(p.ring().pop(analysed.data(), 256) == 256 && analysed[0] == x[512] && !p.hasAnalysis(), "analysis cleared");
+    p.stop();
+    // Prepared at another rate after loading: as long as the song. A track of another length is refused.
+    check(p.loadAnalysis(trackPath, error), error);
+    p.prepare(48000);
+    check(p.start(error), error);
+    std::vector<float> heard48(1024, 0.0f);
+    p.render(heard48.data(), heard48.size());
+    analysed.assign(1024, 0.0f);
+    same = p.ring().pop(analysed.data(), 1024) == 1024;
+    for (std::size_t i = 0; i < 1000; ++i) { // the track is the song upside down, resampled the same way
+        same = same && std::abs(analysed[i] + heard48[i]) < 1e-6f;
+    }
+    check(same, "analysis track at 48 kHz");
+    p.stop();
+    track.resize(x.size() + 44100);
+    {
+        WavWriter w;
+        check(w.open(trackPath, 44100, error), error);
+        w.write(track.data(), track.size());
+    }
+    check(!p.loadAnalysis(trackPath, error), "a track 1 s longer must be refused");
+    p.load(path, error);
+    check(!p.hasAnalysis(), "a new song must clear the analysis track");
+    std::remove(trackPath.c_str());
+    p.prepare(44100);
     // Another output rate
     p.prepare(48000);
     check(p.sampleRate() == 48000 && std::abs(p.durationSeconds() - 1000 / 44100.0) < 1e-9, "48 kHz output");

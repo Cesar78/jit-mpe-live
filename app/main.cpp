@@ -17,6 +17,7 @@ int main(int argc, char* argv[])
     QString netModel;
     QString pianoBank;
     QString song;
+    QString python;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--list-devices") == 0) {
             AudioInput::listDevices();
@@ -30,16 +31,18 @@ int main(int argc, char* argv[])
             pianoBank = QString::fromLocal8Bit(argv[++i]);
         } else if (std::strcmp(argv[i], "--song") == 0 && i + 1 < argc) {
             song = QString::fromLocal8Bit(argv[++i]);
+        } else if (std::strcmp(argv[i], "--python") == 0 && i + 1 < argc) {
+            python = QString::fromLocal8Bit(argv[++i]);
         } else if (std::strcmp(argv[i], "--help") == 0) {
             std::printf("Usage: %s [--song SONG.wav] [--list-devices] [--device N] [--net-model MODEL.hsnet]\n"
-                        "       [--piano-bank piano.bank]\n",
+                        "       [--piano-bank piano.bank] [--python PYTHON (for Remove drums)]\n",
                         argv[0]);
             return 0;
         }
     }
 
     QApplication app(argc, argv);
-    MainWindow window(device, netModel, pianoBank, song);
+    MainWindow window(device, netModel, pianoBank, song, python);
     window.show();
     return app.exec();
 }

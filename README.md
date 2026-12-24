@@ -35,7 +35,7 @@ note decisions; the piano; the chord detection; and the chord evaluation.
 | `core/OnsetPicker.h` | causal peak picking on an onset head |
 | `core/Resampler.*` | streaming resampling to 44.1 kHz with scipy's `resample_poly` filter (JIT-MPE's file reader uses soxr) |
 | `core/GuitarChords.*` | the guitar chord shapes, and a simple chord detector on the notes |
-| `core/SongPlayer.*`, `WavReader.*` | a WAV file as the input, clocked by the audio output that plays it |
+| `core/SongPlayer.*`, `WavReader.*` | a WAV file as the input, clocked by the audio output that plays it, with an optional analysis track (e.g. without the drums) |
 | `core/AudioInput.*`, `PianoSynth.*`, `WavWriter.*` | microphone input and sampled-piano output (RtAudio), WAV recording |
 | `app/` | the engine (worker thread: front end every 10 ms, model every 20 ms) and the Qt GUI |
 | `tools/export_released.py` | converts the released weights for the C++ code, and writes a reference computed with JIT-MPE's own Python code |
@@ -43,10 +43,11 @@ note decisions; the piano; the chord detection; and the chord evaluation.
 | `tools/chord_timeline.cpp` | prints the chords the app would show for a WAV file, with their times (no GUI or audio device) |
 | `tools/evaluate_chords.py` | chord accuracy on GuitarSet recordings |
 | `tools/make_mixes.py` | GuitarSet recordings mixed with a synthetic band that follows their beats, chords and key |
-| `tools/separate_stems.py` | splits mixes with Demucs (e.g. everything but the drums) for the chord evaluation |
+| `tools/separate_stems.py` | splits songs with Demucs (e.g. everything but the drums), for the chord evaluation and for Remove drums |
 | `tests/chord_test.cpp` | the chord shapes and detector, and the song input (needs no model files; `ctest --test-dir build`) |
 | `tests/evaluate_chords_test.py` | the scoring of the chord evaluation |
 | `tests/make_mixes_test.py` | the synthetic band's notes |
+| `tests/separate_stems_test.py` | reading WAV files in `separate_stems.py` (16/24/32-bit PCM, float) |
 | `tests/jit_test.cpp` | the C++ port against JIT-MPE's Python code |
 | `.github/workflows/ci.yml` | builds on Ubuntu 22.04 and 24.04, the tests, and the comparison with JIT-MPE's Python code |
 | `external/jit-mpe` | JIT-MPE itself, as a git submodule pinned at commit 08bbd5a (weights and reference code; not compiled into the app) |
@@ -63,7 +64,7 @@ cmake -S . -B build -G Ninja && cmake --build build
 # The network's weights (1.2 MB), from this repo's release:
 gh release download v0.1.0 --repo Cesar78/jit-mpe-live --dir models --pattern '*.hsnet'
 
-./build/jit_spectrogram          # [--song SONG.wav] [--device N] [--list-devices] [--net-model FILE.hsnet] [--piano-bank FILE]
+./build/jit_spectrogram          # [--song SONG.wav] [--device N] [--list-devices] [--net-model FILE.hsnet] [--piano-bank FILE] [--python PYTHON]
 ```
 
 Without the GitHub command-line tool, download the three `.hsnet` files from the
@@ -77,6 +78,16 @@ this was developed on (a total of 12 ms with the app's own buffer). If the sound
 
 Then press **Listen from mic** or **Listen from file**. If `songs/04_BN3-119-G_comp_mic.wav` (a GuitarSet recording) is
 there, it is open at the start, and **Play** plays it.
+
+Only for **Remove drums** (Python 3.10+; about 1 GB with CPU PyTorch, and Demucs downloads its weights, 80 MB, on
+first use). The app runs `--python`'s interpreter, else `$JIT_PYTHON`, else `.venv/bin/python` next to the build
+directory, else `python3`:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+.venv/bin/pip install demucs
+```
 
 Only for **Play piano**, and for development (Python 3.10+ with PyTorch):
 
@@ -104,6 +115,7 @@ python tools/export_released.py models --reference reference.wav --seconds 12 --
 | Listen from mic | analyses the microphone (default input, or `--device`) |
 | Open file... | chooses the WAV file and selects it as the input, without starting it |
 | Hear song | sounds the song. With Play piano on too, both are mixed; with this off, only the piano is heard. The song is analysed either way. Its slider sets the song's volume (what is heard only, not what is analysed). |
+| Remove drums | the network analyses the song without its drums, while you still hear all of it. Demucs (`htdemucs_6s`) separates them in a background Python process (`tools/separate_stems.py`), at lower priority and with two threads fewer than the machine has: about half the song's length the first time (the box counts the seconds), then from a cache (`~/.cache/jit-mpe-live/stems`). Until it is ready the whole song is analysed; then the analysis switches over at the same position. With a band, removing the drums wins back most of what they cost the chords (see [With a band](#with-a-band)). Files only: Demucs needs seconds of audio at a time, too late for the microphone. |
 | Record | writes `input.wav` (the input) and `rendered.wav` (the piano) until pressed again; each recording overwrites both |
 | Lowest, Highest | the note range shown. The front end and the network always cover MIDI 21–108. |
 | Window | which of JIT-MPE's four windows is shown (see below); model S reads the two asymmetric ones |
@@ -342,6 +354,8 @@ the song input were developed here.
 - **Latency:** earlier note starts (the 0 ms head, an onset trigger) with later correction, measured against F1.
 - **Evaluation bench:** note and chord accuracy and latency per instrument (rendered piano, guitar, strings, organ;
   GuitarSet; live recordings), from the same C++ core run offline.
+- **Separation in C++:** Demucs through ONNX Runtime or demucs.cpp, behind an interface the engine uses, with a parity
+  test against Python like `jit_test`, instead of a Python process.
 - **Front ends:** other front ends behind `ColumnFrontend` (e.g. a causal constant-Q transform).
 - **Portability:** replace FFTW (GPL) with a permissively licensed FFT; macOS and Windows builds.
 

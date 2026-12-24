@@ -14,14 +14,23 @@
 //
 // Use: load(), prepare(the output's rate), then start() / stop() (through the engine). It plays once from the
 // beginning, followed by kTailSeconds of silence so that the last notes' outputs come out; then finished() is true.
+//
+// An analysis track (e.g. the song without its drums, the same length and rate) can replace what the engine gets,
+// while what is heard stays the song. It can be set or cleared while playing, and takes over at the same position.
 class SongPlayer : public InputSource {
 public:
     static constexpr double kTailSeconds = 0.5;
 
     SongPlayer();
 
-    // Reads a file, replacing the current one; false with a message (and the current one kept). Not while playing.
+    // Reads a file, replacing the current one and clearing the analysis track; false with a message (and the current
+    // one kept). Not while playing.
     bool load(const std::string& path, std::string& error);
+    // Reads the analysis track; false with a message if it cannot be read or does not match the song (rate, or length
+    // off by more than 0.1 s; a little shorter or longer is padded or cut). Any time after load().
+    bool loadAnalysis(const std::string& path, std::string& error);
+    void clearAnalysis();
+    bool hasAnalysis() const { return hasAnalysis_; }
     bool loaded() const { return !original_.empty(); }
     int fileRate() const { return fileRate_; }
     // Resamples the song to the output's rate if it differs. Not while playing.
@@ -50,6 +59,11 @@ private:
     int fileRate_ = 0;
     std::vector<float> samples_;  // at rate_
     int rate_ = 0;
+    std::vector<float> analysisOriginal_; // the analysis track at the file's rate, or empty
+    std::vector<float> analysis_;         // at rate_, as long as samples_ (or empty)
+    std::atomic<bool> hasAnalysis_{false};
+
+    std::vector<float> atRate(const std::vector<float>& x, int rate) const; // resampled, with the tail
 
     std::mutex mutex_; // the callback only tries it: start, stop and prepare never make it wait
     bool playing_ = false;

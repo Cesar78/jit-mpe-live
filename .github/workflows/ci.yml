@@ -33,6 +33,8 @@ jobs:
         run: python3 tests/evaluate_chords_test.py
       - name: Notes of the synthetic band
         run: python3 tests/make_mixes_test.py
+      - name: WAV reading of the stem separation (skipped without numpy)
+        run: python3 tests/separate_stems_test.py
       - name: The app runs (--help)
         run: QT_QPA_PLATFORM=offscreen ./build/jit_spectrogram --help
 

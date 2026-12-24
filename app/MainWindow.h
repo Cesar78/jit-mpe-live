@@ -7,11 +7,13 @@
 
 #include <atomic>
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QString>
 
 class ChordWidget;
 class QCheckBox;
+class QProcess;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -28,9 +30,10 @@ public:
     // directory or in the working directory). pianoBank: the piano's sample bank (empty: models/piano.bank
     // next to the build directory or in the working directory). song: a WAV file to use as the input (empty:
     // songs/04_BN3-119-G_comp_mic.wav next to the build directory or in the working directory if it is there, or else
-    // the microphone).
+    // the microphone). python: the interpreter that runs tools/separate_stems.py for Remove drums (empty: $JIT_PYTHON,
+    // else .venv/bin/python next to the build directory, else python3).
     explicit MainWindow(int device = -1, const QString& netModel = QString(), const QString& pianoBank = QString(),
-                        const QString& song = QString(), QWidget* parent = nullptr);
+                        const QString& song = QString(), const QString& python = QString(), QWidget* parent = nullptr);
     ~MainWindow() override;
 
 private:
@@ -41,6 +44,11 @@ private:
     bool chooseSong();
     bool openSong(const QString& path);
     void resetChord();
+    void setRemoveDrums(bool enabled);
+    void startSeparation();
+    void stopSeparation();
+    void separationFinished(int exitCode);
+    QString stemPath() const;
     void refresh();
     void rangeChanged(QSlider* moved);
     void configureViews();
@@ -70,6 +78,15 @@ private:
     QLabel* fileLabel_ = nullptr;
     QString songDir_; // where Open file starts
     QCheckBox* songBox_ = nullptr;
+    QString songPath_; // the open song
+    // Remove drums: the engine analyses the song without its drums, separated by Demucs in a Python process and cached
+    QCheckBox* drumsBox_ = nullptr;
+    QProcess* separator_ = nullptr;
+    QString python_;
+    QString separatorScript_;
+    QString separatorOutput_; // the cache file the running process writes
+    QElapsedTimer separationClock_;
+    QTimer* separationTimer_ = nullptr;
     QSlider* songVolume_ = nullptr;
     QLabel* songVolumeLabel_ = nullptr;
     ChordDetector chords_;

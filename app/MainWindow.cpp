@@ -7,15 +7,21 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -70,10 +76,20 @@ QString firstExisting(const QStringList& candidates)
 } // namespace
 
 MainWindow::MainWindow(int device, const QString& netModel, const QString& pianoBank, const QString& song,
-                       QWidget* parent)
-    : QMainWindow(parent), engine_(device), netModel_(netModel), pianoBank_(pianoBank)
+                       const QString& python, QWidget* parent)
+    : QMainWindow(parent), engine_(device), netModel_(netModel), pianoBank_(pianoBank), python_(python)
 {
     const QString app = QCoreApplication::applicationDirPath();
+    if (python_.isEmpty()) {
+        python_ = QProcessEnvironment::systemEnvironment().value("JIT_PYTHON");
+    }
+    if (python_.isEmpty()) {
+        python_ = firstExisting({app + "/../.venv/bin/python", ".venv/bin/python"});
+    }
+    if (python_.isEmpty()) {
+        python_ = "python3";
+    }
+    separatorScript_ = firstExisting({app + "/../tools/separate_stems.py", "tools/separate_stems.py"});
     if (pianoBank_.isEmpty()) {
         // tools/make_piano_bank.py makes it
         pianoBank_ = firstExisting({app + "/../models/piano.bank", "models/piano.bank"});
@@ -124,6 +140,16 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     songBox_->setEnabled(false);
     songBox_->setToolTip("Sounds the song on the default output. With Play piano on as well, both are mixed; with this\n"
                          "off, only the detected notes are heard. The song is analysed either way.");
+    drumsBox_ = new QCheckBox("Remove drums", central);
+    drumsBox_->setEnabled(false);
+    drumsBox_->setToolTip("Analyses the song without its drums; you still hear all of it. Demucs (htdemucs_6s)\n"
+                          "separates the drums in a Python process: about half the song's length the first time,\n"
+                          "then cached.\n"
+                          "Until it is ready the whole song is analysed. With a band, it wins back most of what the\n"
+                          "drums cost the chords (README, Chord accuracy). While it separates, the box counts the\n"
+                          "seconds. Needs Python with PyTorch and Demucs.");
+    separationTimer_ = new QTimer(this);
+    separationTimer_->setInterval(500);
     songVolume_ = makeVolumeSlider(central);
     songVolume_->setEnabled(false);
     songVolume_->setToolTip("Volume of the song on the output. The network always analyses the song as it is in the\n"
@@ -155,6 +181,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
     inputs->addWidget(songBox_);
     inputs->addWidget(songVolume_);
     inputs->addWidget(songVolumeLabel_);
+    inputs->addWidget(drumsBox_);
     inputs->addStretch(1);
     controls->addWidget(new QLabel("Lowest", central));
     controls->addWidget(lowSlider_);
@@ -296,6 +323,10 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
         song_.setAudible(audible);
         songVolume_->setEnabled(audible && songBox_->isEnabled());
     });
+    connect(drumsBox_, &QCheckBox::toggled, this, &MainWindow::setRemoveDrums);
+    connect(separationTimer_, &QTimer::timeout, this, [this] {
+        drumsBox_->setText(QString("Remove drums: %1 s").arg(separationClock_.elapsed() / 1000));
+    });
     connect(songVolume_, &QSlider::valueChanged, this, [this](int percent) {
         song_.setVolume(volumeGain(percent));
         songVolumeLabel_->setText(QString("%1%").arg(percent));
@@ -344,6 +375,7 @@ MainWindow::MainWindow(int device, const QString& netModel, const QString& piano
 
 MainWindow::~MainWindow()
 {
+    stopSeparation();
     pianoOn_ = false;
     engine_.stopRecording();
     piano_.stopRecording();
@@ -395,12 +427,136 @@ bool MainWindow::openSong(const QString& path)
         return false;
     }
     const QFileInfo info(path);
+    songPath_ = info.absoluteFilePath();
     songDir_ = info.absolutePath();
-    fileLabel_->setText(fileLabel_->fontMetrics().elidedText(info.fileName(), Qt::ElideMiddle, 400));
+    drumsBox_->setEnabled(true);
+    stopSeparation();
+    if (drumsBox_->isChecked()) {
+        startSeparation();
+    } else {
+        drumsBox_->setText("Remove drums");
+    }
+    fileLabel_->setText(fileLabel_->fontMetrics().elidedText(info.fileName(), Qt::ElideMiddle, 280));
     fileLabel_->setToolTip(info.absoluteFilePath());
     selectInput(true);
     netBox_->setChecked(true); // the notes and the chords need it
     return true;
+}
+
+// The cache file for the open song without its drums: named after the file, its size and its modification time
+QString MainWindow::stemPath() const
+{
+    const QFileInfo info(songPath_);
+    const QByteArray key = (info.absoluteFilePath() + '|' + QString::number(info.size()) + '|'
+                            + QString::number(info.lastModified().toMSecsSinceEpoch()))
+                               .toUtf8();
+    const QString hash = QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex().left(12);
+    const QString dir =
+        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/jit-mpe-live/stems";
+    return dir + "/" + info.completeBaseName() + "-" + hash + "-nodrums.wav";
+}
+
+void MainWindow::setRemoveDrums(bool enabled)
+{
+    if (!enabled) {
+        stopSeparation();
+        song_.clearAnalysis();
+        drumsBox_->setText("Remove drums");
+        return;
+    }
+    if (!song_.loaded()) {
+        return;
+    }
+    startSeparation();
+}
+
+void MainWindow::startSeparation()
+{
+    const QString cached = stemPath();
+    std::string error;
+    if (QFileInfo::exists(cached)) {
+        if (song_.loadAnalysis(cached.toStdString(), error)) {
+            drumsBox_->setText("Remove drums");
+            return;
+        }
+        QFile::remove(cached); // stale or broken: separate again
+    }
+    if (separatorScript_.isEmpty()) {
+        QMessageBox::warning(this, "Remove drums", "tools/separate_stems.py was not found next to the build directory "
+                                                   "or in the working directory.");
+        const QSignalBlocker block(drumsBox_);
+        drumsBox_->setChecked(false);
+        return;
+    }
+    QDir().mkpath(QFileInfo(cached).absolutePath());
+    separatorOutput_ = cached;
+    separator_ = new QProcess(this);
+    separator_->setProcessChannelMode(QProcess::MergedChannels);
+    // Leave room for the engine and the audio: fewer threads, lower priority
+    const int threads = std::max(1, QThread::idealThreadCount() - 2);
+    connect(separator_, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus status) {
+                separationFinished(status == QProcess::NormalExit ? code : -1);
+            });
+    connect(separator_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            separationFinished(-2);
+        }
+    });
+    separator_->start(python_, {separatorScript_, songPath_, "--drop", "drums", "--output", cached, "--threads",
+                                QString::number(threads), "--nice", "10"});
+    separationClock_.start();
+    separationTimer_->start();
+    drumsBox_->setText("Remove drums: 0 s");
+}
+
+void MainWindow::separationFinished(int exitCode)
+{
+    if (!separator_) {
+        return;
+    }
+    QProcess* process = separator_;
+    separator_ = nullptr;
+    separationTimer_->stop();
+    const QString output = QString::fromLocal8Bit(process->readAll()).trimmed();
+    process->deleteLater();
+    std::string error;
+    if (exitCode == 0 && song_.loadAnalysis(separatorOutput_.toStdString(), error)) {
+        drumsBox_->setText("Remove drums");
+        return;
+    }
+    QString why;
+    if (exitCode == -2) {
+        why = QString("Could not start %1.").arg(python_);
+    } else if (!error.empty()) {
+        why = QString::fromStdString(error);
+    } else {
+        // The last lines say why (e.g. no module named torch)
+        why = output.split('\n').mid(std::max(0, static_cast<int>(output.count('\n')) - 3)).join('\n');
+    }
+    drumsBox_->setText("Remove drums");
+    const QSignalBlocker block(drumsBox_);
+    drumsBox_->setChecked(false);
+    QMessageBox::warning(this, "Remove drums",
+                         QString("Removing the drums failed:\n\n%1\n\nIt needs Python with PyTorch and Demucs, e.g. "
+                                 "a .venv next to the build directory (README), or --python PATH.")
+                             .arg(why));
+}
+
+void MainWindow::stopSeparation()
+{
+    if (!separator_) {
+        return;
+    }
+    QProcess* process = separator_;
+    separator_ = nullptr; // finished() now changes nothing
+    separationTimer_->stop();
+    process->disconnect(this);
+    process->kill();
+    process->waitForFinished(2000);
+    process->deleteLater();
+    QFile::remove(separatorOutput_ + ".part");
+    drumsBox_->setText("Remove drums");
 }
 
 void MainWindow::resetChord()

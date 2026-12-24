@@ -7,3 +7,5 @@ __pycache__/
 /rendered.wav
 # recordings to play into the app (e.g. GuitarSet), not redistributed here
 songs/
+# Python environment for Remove drums (PyTorch, Demucs)
+.venv/
