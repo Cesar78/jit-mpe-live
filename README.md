@@ -108,6 +108,8 @@ python tools/export_released.py models --reference reference.wav --seconds 12 --
 
 ![The whole window](docs/window.png)
 
+*A GuitarSet guitar with a synthetic band (`tools/make_mixes.py`, band at 0 dB), played with Remove drums on: the bass and the keys stay, and the chord shown is F.*
+
 | control | what it does |
 |---|---|
 | Play / Stop | starts or stops the selected input; a file plays from its start |
